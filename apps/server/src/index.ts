@@ -60,6 +60,7 @@ import {
   sendCheckoutReminder,
   sendPremiumReminder,
   sendPremiumWelcome,
+  sendAdminCampaignEmail,
   teamMailConfigured,
 } from './mail.js';
 import {
@@ -951,6 +952,68 @@ app.delete('/api/admin/notices/:id', async (request, reply) => {
     return apiError(reply, 404, 'That notice no longer exists.');
   await audit(username, 'delete_notice', undefined, { id });
   return { ok: true };
+});
+
+app.get('/api/admin/email-campaigns', async (request, reply) => {
+  const username = await requireAdmin(request, reply);
+  if (!username || !adminStore) return;
+  try {
+    const [recipients, campaigns] = await Promise.all([
+      adminStore.adminEmailRecipientCount(),
+      adminStore.listAdminEmailCampaigns(),
+    ]);
+    return { recipients, campaigns, mailConfigured: mailConfigured() };
+  } catch (error) {
+    if ((error as { code?: string }).code === '42P01')
+      return apiError(
+        reply,
+        503,
+        'Email campaigns need the database migration.',
+      );
+    throw error;
+  }
+});
+
+app.post('/api/admin/email-campaigns', async (request, reply) => {
+  const username = await requireAdmin(request, reply);
+  if (!username || !adminStore) return;
+  if (!mailConfigured())
+    return apiError(reply, 503, 'Email delivery is not configured.');
+  const body = z
+    .object({
+      subject: z
+        .string()
+        .trim()
+        .min(1)
+        .max(180)
+        .refine((value) => !/[\r\n]/.test(value), 'Subject must be one line.'),
+      message: z.string().trim().min(1).max(20_000),
+    })
+    .safeParse(request.body);
+  if (!body.success) return apiError(reply, 400, firstIssue(body.error));
+  const id = randomUUID();
+  try {
+    const recipients = await adminStore.createAdminEmailCampaign({
+      id,
+      subject: body.data.subject,
+      message: body.data.message,
+      createdBy: username,
+    });
+    await audit(username, 'create_email_campaign', undefined, {
+      id,
+      subject: body.data.subject,
+      recipients,
+    });
+    return reply.code(202).send({ id, recipients, queued: true });
+  } catch (error) {
+    if ((error as { code?: string }).code === '42P01')
+      return apiError(
+        reply,
+        503,
+        'Email campaigns need the database migration.',
+      );
+    throw error;
+  }
 });
 
 // ---- Accounts ----
@@ -2777,6 +2840,76 @@ app.get('/api/cron/premium-reminders', async (request, reply) => {
     // Before the database is migrated the reminder column doesn't exist.
     request.log.error(error, 'Premium reminders failed');
     return apiError(reply, 500, 'Premium reminders failed.');
+  }
+});
+
+// Daily at 6:00 IST, from the cron in vercel.json: sends every queued
+// campaign email, a batch at a time. It stops short of the function's time
+// limit; whatever is left goes out the next morning.
+const CAMPAIGN_RUN_MS = 240_000;
+app.get('/api/cron/admin-email-campaigns', async (request, reply) => {
+  if (!config.cronSecret)
+    return apiError(reply, 503, 'Scheduled jobs are not set up.');
+  if (!fromCron(request)) return apiError(reply, 401, 'Not allowed.');
+  if (!adminStore || !mailConfigured())
+    return apiError(reply, 503, 'Email campaigns are not set up.');
+  try {
+    const started = Date.now();
+    let claimed = 0;
+    let sent = 0;
+    let failed = 0;
+    while (Date.now() - started < CAMPAIGN_RUN_MS) {
+      const batch = await adminStore.claimAdminEmailRecipients(12);
+      if (batch.length === 0) break;
+      claimed += batch.length;
+      let next = 0;
+      const workers = Array.from(
+        { length: Math.min(4, batch.length) },
+        async () => {
+          while (next < batch.length) {
+            const recipient = batch[next++];
+            if (!recipient) continue;
+            try {
+              await sendAdminCampaignEmail(
+                recipient.email,
+                recipient.subject,
+                recipient.message,
+              );
+              await adminStore!.updateAdminEmailRecipient(
+                recipient.campaign_id,
+                recipient.email,
+                { sent: true },
+              );
+              sent++;
+            } catch (error) {
+              await adminStore!.updateAdminEmailRecipient(
+                recipient.campaign_id,
+                recipient.email,
+                {
+                  sent: false,
+                  error:
+                    error instanceof Error ? error.message : 'Delivery failed.',
+                },
+              );
+              failed++;
+              request.log.error(
+                {
+                  campaignId: recipient.campaign_id,
+                  email: recipient.email,
+                  error,
+                },
+                'Admin campaign email failed',
+              );
+            }
+          }
+        },
+      );
+      await Promise.all(workers);
+    }
+    return { claimed, sent, failed };
+  } catch (error) {
+    request.log.error(error, 'Admin email campaign batch failed');
+    return apiError(reply, 500, 'Email campaign batch failed.');
   }
 });
 

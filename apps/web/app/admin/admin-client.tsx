@@ -1,9 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, send } from '../lib/api';
 import './admin.css';
 import { FeedbackSection } from './feedback';
+import { EmailCampaignsSection } from './email-campaigns';
 import { NoticesSection } from './notices';
 import { PerformanceSection } from './performance';
 
@@ -129,6 +130,7 @@ type Section =
   | 'users'
   | 'performance'
   | 'feedback'
+  | 'email'
   | 'notices'
   | 'pricing'
   | 'transfers';
@@ -269,6 +271,7 @@ const NAV: { id: Section; label: string; icon: string }[] = [
   { id: 'users', label: 'Users', icon: '◍' },
   { id: 'performance', label: 'Performance', icon: '◷' },
   { id: 'feedback', label: 'Feedback', icon: '☆' },
+  { id: 'email', label: 'Email everyone', icon: '✉' },
   { id: 'notices', label: 'Notices', icon: '📢' },
   { id: 'pricing', label: 'Pricing', icon: '◈' },
   { id: 'transfers', label: 'Bank transfers', icon: '⇄' },
@@ -298,6 +301,7 @@ export default function AdminClient() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [onlineUsers, setOnlineUsers] = useState<AdminUser[]>([]);
+  const overviewLoading = useRef(false);
 
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [total, setTotal] = useState(0);
@@ -345,7 +349,8 @@ export default function AdminClient() {
   }, []);
 
   const loadOverview = useCallback(async () => {
-    if (!authenticated) return;
+    if (!authenticated || overviewLoading.current) return;
+    overviewLoading.current = true;
     try {
       const [result, online] = await Promise.all([
         api<Overview>('/admin/overview'),
@@ -356,6 +361,8 @@ export default function AdminClient() {
       setOverviewError('');
     } catch (error) {
       setOverviewError(handleError(error, 'Could not load the overview.'));
+    } finally {
+      overviewLoading.current = false;
     }
   }, [authenticated, handleError]);
 
@@ -407,14 +414,27 @@ export default function AdminClient() {
     }
   }, [authenticated, handleError]);
 
-  // The overview and online list refresh every 30 seconds while open.
   useEffect(() => {
     if (!authenticated) return;
-    void loadOverview();
     void loadBankTransfers();
-    const timer = window.setInterval(() => void loadOverview(), 30_000);
-    return () => window.clearInterval(timer);
-  }, [authenticated, loadOverview, loadBankTransfers]);
+  }, [authenticated, loadBankTransfers]);
+
+  // Refresh the visible overview once a minute, and catch up when its tab
+  // becomes visible again. No overview queries run while another section is
+  // open or this tab is in the background.
+  useEffect(() => {
+    if (!authenticated || section !== 'overview') return;
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void loadOverview();
+    };
+    refreshWhenVisible();
+    const timer = window.setInterval(refreshWhenVisible, 60_000);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [authenticated, loadOverview, section]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadUsers(), 180);
@@ -809,6 +829,15 @@ export default function AdminClient() {
 
         {section === 'feedback' && (
           <FeedbackSection onUnauthorized={signedOut} />
+        )}
+
+        {section === 'email' && (
+          <EmailCampaignsSection
+            onUnauthorized={signedOut}
+            onToast={(text, failed) =>
+              setToast(failed ? { text, tone: 'error' } : { text })
+            }
+          />
         )}
 
         {section === 'notices' && (

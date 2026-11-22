@@ -1262,6 +1262,116 @@ export class PostgresStore implements Store {
     return rows.map(toNotice);
   }
 
+  async adminEmailRecipientCount() {
+    const { rows } = await this.pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM accounts WHERE email <> ''`,
+    );
+    return rows[0]?.count ?? 0;
+  }
+
+  async createAdminEmailCampaign(input: {
+    id: string;
+    subject: string;
+    message: string;
+    createdBy: string;
+  }) {
+    return this.transaction(async (client) => {
+      const { rows } = await client.query<{ count: number }>(
+        `INSERT INTO admin_email_campaigns (id, subject, message, created_by)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+        [input.id, input.subject, input.message, input.createdBy],
+      );
+      if (!rows.length) throw new Error('Could not create email campaign.');
+      const recipients = await client.query(
+        `INSERT INTO admin_email_recipients (campaign_id, email)
+         SELECT $1, email FROM accounts WHERE email <> '' ON CONFLICT DO NOTHING`,
+        [input.id],
+      );
+      return recipients.rowCount ?? 0;
+    });
+  }
+
+  async listAdminEmailCampaigns() {
+    const { rows } = await this.pool.query<{
+      id: string;
+      subject: string;
+      created_by: string;
+      created_at: Date;
+      recipients: number;
+      sent: number;
+      failed: number;
+      pending: number;
+    }>(
+      `SELECT c.id, c.subject, c.created_by, c.created_at,
+              count(r.email)::int AS recipients,
+              count(*) FILTER (WHERE r.status = 'sent')::int AS sent,
+              count(*) FILTER (WHERE r.status = 'failed')::int AS failed,
+              count(*) FILTER (WHERE r.status IN ('pending', 'sending'))::int AS pending
+         FROM admin_email_campaigns c
+         LEFT JOIN admin_email_recipients r ON r.campaign_id = c.id
+        GROUP BY c.id ORDER BY c.created_at DESC LIMIT 20`,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      subject: row.subject,
+      createdBy: row.created_by,
+      createdAt: iso(row.created_at),
+      recipients: row.recipients,
+      sent: row.sent,
+      failed: row.failed,
+      pending: row.pending,
+    }));
+  }
+
+  async claimAdminEmailRecipients(limit: number) {
+    return this.transaction(async (client) => {
+      await client.query(
+        `UPDATE admin_email_recipients
+            SET status = 'failed', updated_at = now(),
+                error = coalesce(error, 'Delivery could not be resumed after three attempts.')
+          WHERE status = 'sending' AND attempts >= 3
+            AND updated_at < now() - interval '15 minutes'`,
+      );
+      const { rows } = await client.query<{
+        campaign_id: string;
+        email: string;
+        subject: string;
+        message: string;
+        attempts: number;
+      }>(
+        `WITH picked AS (
+           SELECT r.campaign_id, r.email
+             FROM admin_email_recipients r
+            WHERE (r.status = 'pending' AND r.attempts < 3)
+               OR (r.status = 'sending' AND r.updated_at < now() - interval '15 minutes' AND r.attempts < 3)
+            ORDER BY r.updated_at, r.campaign_id
+            LIMIT $1 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE admin_email_recipients r
+            SET status = 'sending', attempts = attempts + 1, updated_at = now(), error = NULL
+           FROM picked p, admin_email_campaigns c
+          WHERE r.campaign_id = p.campaign_id AND r.email = p.email AND c.id = r.campaign_id
+         RETURNING r.campaign_id, r.email, c.subject, c.message, r.attempts`,
+        [limit],
+      );
+      return rows;
+    });
+  }
+
+  async updateAdminEmailRecipient(
+    campaignId: string,
+    email: string,
+    result: { sent: boolean; error?: string },
+  ) {
+    await this.pool.query(
+      `UPDATE admin_email_recipients
+          SET status = CASE WHEN $3 THEN 'sent' WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END,
+              updated_at = now(), error = $4
+        WHERE campaign_id = $1 AND email = $2`,
+      [campaignId, email, result.sent, result.error?.slice(0, 500) ?? null],
+    );
+  }
+
   async saveNotice(notice: Omit<Notice, 'createdAt' | 'updatedAt'>) {
     const { rows } = await this.pool.query<NoticeRow>(
       `INSERT INTO notices (id, kind, title, message, starts_at, ends_at,
