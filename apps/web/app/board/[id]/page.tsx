@@ -2447,15 +2447,17 @@ export default function BoardPage() {
   const scale = 1 / view.zoom;
   const saveLabel = isLocal
     ? 'Scratch · not saved'
-    : status === 'offline'
-      ? pending
-        ? `Offline · ${pending} unsynced`
-        : 'Reconnecting…'
-      : status === 'connecting'
-        ? 'Connecting…'
-        : pending
-          ? 'Saving…'
-          : 'Saved';
+    : status === 'paused'
+      ? 'Disconnected'
+      : status === 'offline'
+        ? pending
+          ? `Offline · ${pending} unsynced`
+          : 'Reconnecting…'
+        : status === 'connecting'
+          ? 'Connecting…'
+          : pending
+            ? 'Saving…'
+            : 'Saved';
   // Others recording right now; everyone sees a banner while they do.
   const recorders = peers.filter(
     (peer) => peer.recording && peer.peerId !== selfPeerId,
@@ -3040,6 +3042,32 @@ export default function BoardPage() {
         {!isLocal && status === 'offline' && (
           <div className="banner warn" role="status">
             Connection lost — reconnecting. Your edits are kept and will sync.
+          </div>
+        )}
+        {!isLocal && status === 'paused' && (
+          <div className="modal-backdrop" role="presentation">
+            <section
+              className="modal"
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="paused-title"
+            >
+              <p className="kicker">Disconnected</p>
+              <h2 id="paused-title">You were away for a while</h2>
+              <p className="modal-copy">
+                This board stopped syncing while the tab was in the background.
+                Reload to see the latest changes and carry on.
+              </p>
+              <div className="modal-actions">
+                <button
+                  className="button primary"
+                  autoFocus
+                  onClick={() => window.location.reload()}
+                >
+                  Reload board
+                </button>
+              </div>
+            </section>
           </div>
         )}
         {!isLocal && (

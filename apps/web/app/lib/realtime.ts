@@ -56,7 +56,8 @@ export type ServerMessage =
 /** A microphone on the SFU, with the server's proof that it is this tab's. */
 export type CallAudio = { session: string; track: string; token: string };
 
-export type ConnectionStatus = 'connecting' | 'live' | 'offline';
+/** `paused`: the tab was hidden too long and let go; a reload reconnects. */
+export type ConnectionStatus = 'connecting' | 'live' | 'offline' | 'paused';
 
 type Handlers = {
   onMessage: (message: ServerMessage) => void;
@@ -91,6 +92,12 @@ const RECENT_OPS_MS = 10_000;
 const RETRY_SAVE_MS = 2_000;
 /** A tab hidden this long shows as away; quick tab switches don't flicker. */
 const AWAY_AFTER_MS = 5_000;
+/**
+ * A tab hidden this long closes its connection for good, so a forgotten tab
+ * doesn't keep a server instance running (and billed) for hours. Not during a
+ * call or a recording, which people often leave in the background.
+ */
+const PAUSE_AFTER_MS = 3 * 60_000;
 /** Back from the background with nothing heard this long: the socket may be dead. */
 const STALE_ON_RETURN_MS = 8_000;
 
@@ -160,6 +167,9 @@ export class RealtimeClient {
   private away = false;
   private recording = false;
   private awayTimer: ReturnType<typeof setTimeout> | undefined;
+  private pauseTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Let go after being hidden too long; only a reload reconnects. */
+  private paused = false;
   /** The page is hidden in the back/forward cache, so stay disconnected. */
   private suspended = false;
   private live: {
@@ -215,7 +225,7 @@ export class RealtimeClient {
    * duration limit, a resync) never drop anyone from the room or the call.
    */
   private connect(handover = false) {
-    if (this.closed || this.suspended) return;
+    if (this.closed || this.suspended || this.paused) return;
     clearTimeout(this.retryTimer);
     if (handover && this.socket?.readyState !== WebSocket.OPEN)
       handover = false;
@@ -323,7 +333,7 @@ export class RealtimeClient {
       this.socket = null;
       clearInterval(this.pingTimer);
       clearInterval(this.rotateTimer);
-      if (this.closed || this.suspended) return;
+      if (this.closed || this.suspended || this.paused) return;
       this.setStatus('offline');
       this.retryTimer = setTimeout(() => this.connect(), this.retryDelay);
       this.retryDelay = Math.min(8000, Math.max(500, this.retryDelay * 2));
@@ -412,10 +422,13 @@ export class RealtimeClient {
 
   private onVisible = () => {
     clearTimeout(this.awayTimer);
+    clearTimeout(this.pauseTimer);
     if (document.visibilityState === 'hidden') {
       this.awayTimer = setTimeout(() => this.setAway(true), AWAY_AFTER_MS);
+      this.pauseTimer = setTimeout(this.pauseIfIdle, PAUSE_AFTER_MS);
       return;
     }
+    if (this.paused) return;
     this.setAway(false);
     // A phone that slept may still report the old socket as open although
     // the server dropped it long ago.
@@ -430,6 +443,28 @@ export class RealtimeClient {
       }, 2_000);
     }
     this.reconnectNow();
+  };
+
+  private pauseIfIdle = () => {
+    if (this.closed || this.paused) return;
+    if (this.call.inCall || this.recording) {
+      // Check again later; the call may end while the tab stays hidden.
+      this.pauseTimer = setTimeout(this.pauseIfIdle, PAUSE_AFTER_MS);
+      return;
+    }
+    this.flushLive();
+    this.paused = true;
+    clearInterval(this.pingTimer);
+    clearInterval(this.rotateTimer);
+    clearTimeout(this.retryTimer);
+    for (const socket of [this.socket, this.next])
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send('{"t":"bye"}');
+        socket.close(1000, 'bye');
+      }
+    this.socket = null;
+    this.next = null;
+    this.setStatus('paused');
   };
 
   /** Tells everyone on the board this tab is (or stopped) recording. */
@@ -466,6 +501,7 @@ export class RealtimeClient {
   private onPageShow = (event: PageTransitionEvent) => {
     if (!event.persisted || !this.suspended) return;
     this.suspended = false;
+    if (this.paused) return;
     this.retryDelay = 0;
     this.socket = null;
     this.next = null;
@@ -623,6 +659,7 @@ export class RealtimeClient {
     clearInterval(this.pingTimer);
     clearInterval(this.rotateTimer);
     clearTimeout(this.awayTimer);
+    clearTimeout(this.pauseTimer);
     window.removeEventListener('online', this.reconnectNow);
     window.removeEventListener('pagehide', this.onPageHide);
     window.removeEventListener('pageshow', this.onPageShow);
