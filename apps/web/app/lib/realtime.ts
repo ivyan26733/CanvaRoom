@@ -93,6 +93,20 @@ const RETRY_SAVE_MS = 2_000;
 const AWAY_AFTER_MS = 5_000;
 /** Back from the background with nothing heard this long: the socket may be dead. */
 const STALE_ON_RETURN_MS = 8_000;
+/**
+ * A tab hidden this long lets go of its connection, and reconnects when shown
+ * again. An open WebSocket keeps a Vercel function (and its memory) running
+ * the whole time, so tabs left in the background were most of the bill.
+ */
+const PARK_AFTER_MS = 3 * 60_000;
+/** While a hidden tab can't let go yet (a call, unsaved edits), check again. */
+const PARK_RETRY_MS = 60_000;
+/**
+ * Failed connections in a row before asking whether the person is still
+ * signed in. A refused upgrade looks the same as a network error to the
+ * page, so without asking, a signed-out tab retried forever.
+ */
+const CHECK_SESSION_AFTER = 3;
 
 function realtimeUrl() {
   const override = process.env.NEXT_PUBLIC_REALTIME_URL;
@@ -162,6 +176,12 @@ export class RealtimeClient {
   private awayTimer: ReturnType<typeof setTimeout> | undefined;
   /** The page is hidden in the back/forward cache, so stay disconnected. */
   private suspended = false;
+  /** Hidden long enough to let go of the connection until shown again. */
+  private parked = false;
+  private parkTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Connections that closed before their welcome, in a row. */
+  private failures = 0;
+  private checkingSession = false;
   private live: {
     cursor?: LiveCursor | null;
     upsert?: BoardObject[] | undefined;
@@ -215,7 +235,7 @@ export class RealtimeClient {
    * duration limit, a resync) never drop anyone from the room or the call.
    */
   private connect(handover = false) {
-    if (this.closed || this.suspended) return;
+    if (this.closed || this.suspended || this.parked) return;
     clearTimeout(this.retryTimer);
     if (handover && this.socket?.readyState !== WebSocket.OPEN)
       handover = false;
@@ -264,6 +284,7 @@ export class RealtimeClient {
         }
         this.lastHeard = Date.now();
         this.retryDelay = 0;
+        this.failures = 0;
         this.openedAt = Date.now();
         this.setStatus('live');
         this.handlers.onMessage(message);
@@ -323,12 +344,45 @@ export class RealtimeClient {
       this.socket = null;
       clearInterval(this.pingTimer);
       clearInterval(this.rotateTimer);
-      if (this.closed || this.suspended) return;
+      if (this.closed || this.suspended || this.parked) return;
       this.setStatus('offline');
+      if (!welcomed && ++this.failures >= CHECK_SESSION_AFTER)
+        void this.checkSession();
       this.retryTimer = setTimeout(() => this.connect(), this.retryDelay);
       this.retryDelay = Math.min(8000, Math.max(500, this.retryDelay * 2));
     };
     socket.onerror = () => socket.close();
+  }
+
+  /**
+   * Stops retrying once the server says this person is signed out, and says
+   * so. A network error (or any other answer) keeps the retries going.
+   * Unsent edits stay in the outbox and go out after signing back in.
+   */
+  private async checkSession() {
+    if (this.checkingSession) return;
+    this.checkingSession = true;
+    try {
+      const response = await fetch('/api/auth/me', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (!response.ok) return;
+      const { user } = (await response.json()) as { user: unknown };
+      if (user || this.closed || this.status === 'live') return;
+      this.closed = true;
+      clearTimeout(this.retryTimer);
+      this.handlers.onMessage({
+        t: 'error',
+        message:
+          'You were signed out, so this board stopped syncing. Sign in again to keep working; your unsaved changes will be sent then.',
+        fatal: true,
+      });
+    } catch {
+      // Offline or unreachable: keep retrying.
+    } finally {
+      this.checkingSession = false;
+    }
   }
 
   private remember(op: Operation) {
@@ -412,8 +466,20 @@ export class RealtimeClient {
 
   private onVisible = () => {
     clearTimeout(this.awayTimer);
+    clearTimeout(this.parkTimer);
     if (document.visibilityState === 'hidden') {
       this.awayTimer = setTimeout(() => this.setAway(true), AWAY_AFTER_MS);
+      this.parkTimer = setTimeout(this.park, PARK_AFTER_MS);
+      return;
+    }
+    if (this.parked) {
+      // Reconnect; the welcome brings the board up to date.
+      this.parked = false;
+      this.away = false;
+      this.retryDelay = 0;
+      this.socket = null;
+      this.next = null;
+      this.connect();
       return;
     }
     this.setAway(false);
@@ -430,6 +496,38 @@ export class RealtimeClient {
       }, 2_000);
     }
     this.reconnectNow();
+  };
+
+  /**
+   * Lets go of the connection of a tab that has stayed hidden, unless that
+   * would interrupt something: a call, a recording, an unfinished gesture, or
+   * edits the server hasn't confirmed yet.
+   */
+  private park = () => {
+    if (this.closed || this.parked || document.visibilityState !== 'hidden')
+      return;
+    if (
+      this.call.inCall ||
+      this.recording ||
+      this.outbox.length ||
+      this.next ||
+      this.handlers.isBusy?.()
+    ) {
+      this.parkTimer = setTimeout(this.park, PARK_RETRY_MS);
+      return;
+    }
+    this.flushLive();
+    this.parked = true;
+    clearInterval(this.pingTimer);
+    clearInterval(this.rotateTimer);
+    clearTimeout(this.retryTimer);
+    for (const socket of [this.socket, this.next])
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send('{"t":"bye"}');
+        socket.close(1000, 'bye');
+      } else socket?.close();
+    // Shown as reconnecting, not offline, when the tab comes back.
+    this.setStatus('connecting');
   };
 
   /** Tells everyone on the board this tab is (or stopped) recording. */
@@ -623,6 +721,7 @@ export class RealtimeClient {
     clearInterval(this.pingTimer);
     clearInterval(this.rotateTimer);
     clearTimeout(this.awayTimer);
+    clearTimeout(this.parkTimer);
     window.removeEventListener('online', this.reconnectNow);
     window.removeEventListener('pagehide', this.onPageHide);
     window.removeEventListener('pageshow', this.onPageShow);
