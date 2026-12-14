@@ -8,6 +8,20 @@ import { config } from './config.js';
 export const mailConfigured = () =>
   Boolean(config.smtp || (config.resendApiKey && config.mailDomainVerified));
 
+/** Send one recipient a plain, admin-authored announcement. */
+export async function sendAdminCampaignEmail(
+  to: string,
+  subject: string,
+  message: string,
+) {
+  const html = frame(
+    subject,
+    `<p style="margin:0 0 18px">A note from CanvaRoom:</p><div style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(message)}</div>`,
+  );
+  const text = `A note from CanvaRoom:\n\n${message}\n\nQuestions? Reply to this email or write to ${SUPPORT_EMAIL}.`;
+  await send(to, subject, html, text, SUPPORT_EMAIL);
+}
+
 /** Email to the team, which Resend's shared sender can also deliver. */
 export const teamMailConfigured = () =>
   Boolean(config.smtp || config.resendApiKey);

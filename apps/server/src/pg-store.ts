@@ -215,6 +215,71 @@ const toNotice = (row: NoticeRow): Notice => ({
   updatedAt: iso(row.updated_at),
 });
 
+/** Trend charts: hourly up to 2 days, 6-hourly up to a week, then daily. */
+const bucketSeconds = (hours: number) =>
+  hours <= 48 ? 3_600 : hours <= 168 ? 6 * 3_600 : 86_400;
+
+type TrendRow = {
+  at: Date;
+  minutes: number;
+  reports: number;
+  poor: number;
+  rtt_median: number | null;
+  rtt_p95: number | null;
+  frozen_ms: number;
+  reconnects: number;
+  background_reconnects: number;
+  errors: number;
+};
+
+/**
+ * One point per bucket across the whole window, including empty ones, so
+ * every chart shares the same time axis. Our side / user side / unclear
+ * counts come from the classified poor minutes.
+ */
+function buildTrend(
+  hours: number,
+  rows: TrendRow[],
+  poor: { id: string; created_at: Date }[],
+  sides: Map<string, { side: 'ours' | 'user' | 'unclear' }>,
+) {
+  const step = bucketSeconds(hours) * 1000;
+  const end = Math.floor(Date.now() / step) * step;
+  const start = Math.floor((Date.now() - hours * 3_600_000) / step) * step;
+  const byTime = new Map(rows.map((row) => [row.at.getTime(), row]));
+  const sideCounts = new Map<
+    number,
+    { ours: number; user: number; unclear: number }
+  >();
+  for (const minute of poor) {
+    const key = Math.floor(minute.created_at.getTime() / step) * step;
+    const counts = sideCounts.get(key) ?? { ours: 0, user: 0, unclear: 0 };
+    counts[sides.get(minute.id)?.side ?? 'unclear']++;
+    sideCounts.set(key, counts);
+  }
+  const points = [];
+  for (let at = start; at <= end; at += step) {
+    const row = byTime.get(at);
+    const counts = sideCounts.get(at) ?? { ours: 0, user: 0, unclear: 0 };
+    points.push({
+      at: new Date(at).toISOString(),
+      minutes: row?.minutes ?? 0,
+      reports: row?.reports ?? 0,
+      poor: row?.poor ?? 0,
+      poorPercent:
+        row && row.reports ? Math.round((row.poor / row.reports) * 100) : null,
+      rttMedian: row?.rtt_median ?? null,
+      rttP95: row?.rtt_p95 ?? null,
+      frozenMs: row?.frozen_ms ?? 0,
+      reconnects: row?.reconnects ?? 0,
+      backgroundReconnects: row?.background_reconnects ?? 0,
+      errors: row?.errors ?? 0,
+      ...counts,
+    });
+  }
+  return { bucketHours: step / 3_600_000, points };
+}
+
 /** Postgres's "undefined table": the database isn't migrated yet. */
 const missingTable = (error: unknown) =>
   (error as { code?: string } | null)?.code === '42P01';
@@ -1197,6 +1262,116 @@ export class PostgresStore implements Store {
     return rows.map(toNotice);
   }
 
+  async adminEmailRecipientCount() {
+    const { rows } = await this.pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM accounts WHERE email <> ''`,
+    );
+    return rows[0]?.count ?? 0;
+  }
+
+  async createAdminEmailCampaign(input: {
+    id: string;
+    subject: string;
+    message: string;
+    createdBy: string;
+  }) {
+    return this.transaction(async (client) => {
+      const { rows } = await client.query<{ count: number }>(
+        `INSERT INTO admin_email_campaigns (id, subject, message, created_by)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+        [input.id, input.subject, input.message, input.createdBy],
+      );
+      if (!rows.length) throw new Error('Could not create email campaign.');
+      const recipients = await client.query(
+        `INSERT INTO admin_email_recipients (campaign_id, email)
+         SELECT $1, email FROM accounts WHERE email <> '' ON CONFLICT DO NOTHING`,
+        [input.id],
+      );
+      return recipients.rowCount ?? 0;
+    });
+  }
+
+  async listAdminEmailCampaigns() {
+    const { rows } = await this.pool.query<{
+      id: string;
+      subject: string;
+      created_by: string;
+      created_at: Date;
+      recipients: number;
+      sent: number;
+      failed: number;
+      pending: number;
+    }>(
+      `SELECT c.id, c.subject, c.created_by, c.created_at,
+              count(r.email)::int AS recipients,
+              count(*) FILTER (WHERE r.status = 'sent')::int AS sent,
+              count(*) FILTER (WHERE r.status = 'failed')::int AS failed,
+              count(*) FILTER (WHERE r.status IN ('pending', 'sending'))::int AS pending
+         FROM admin_email_campaigns c
+         LEFT JOIN admin_email_recipients r ON r.campaign_id = c.id
+        GROUP BY c.id ORDER BY c.created_at DESC LIMIT 20`,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      subject: row.subject,
+      createdBy: row.created_by,
+      createdAt: iso(row.created_at),
+      recipients: row.recipients,
+      sent: row.sent,
+      failed: row.failed,
+      pending: row.pending,
+    }));
+  }
+
+  async claimAdminEmailRecipients(limit: number) {
+    return this.transaction(async (client) => {
+      await client.query(
+        `UPDATE admin_email_recipients
+            SET status = 'failed', updated_at = now(),
+                error = coalesce(error, 'Delivery could not be resumed after three attempts.')
+          WHERE status = 'sending' AND attempts >= 3
+            AND updated_at < now() - interval '15 minutes'`,
+      );
+      const { rows } = await client.query<{
+        campaign_id: string;
+        email: string;
+        subject: string;
+        message: string;
+        attempts: number;
+      }>(
+        `WITH picked AS (
+           SELECT r.campaign_id, r.email
+             FROM admin_email_recipients r
+            WHERE (r.status = 'pending' AND r.attempts < 3)
+               OR (r.status = 'sending' AND r.updated_at < now() - interval '15 minutes' AND r.attempts < 3)
+            ORDER BY r.updated_at, r.campaign_id
+            LIMIT $1 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE admin_email_recipients r
+            SET status = 'sending', attempts = attempts + 1, updated_at = now(), error = NULL
+           FROM picked p, admin_email_campaigns c
+          WHERE r.campaign_id = p.campaign_id AND r.email = p.email AND c.id = r.campaign_id
+         RETURNING r.campaign_id, r.email, c.subject, c.message, r.attempts`,
+        [limit],
+      );
+      return rows;
+    });
+  }
+
+  async updateAdminEmailRecipient(
+    campaignId: string,
+    email: string,
+    result: { sent: boolean; error?: string },
+  ) {
+    await this.pool.query(
+      `UPDATE admin_email_recipients
+          SET status = CASE WHEN $3 THEN 'sent' WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END,
+              updated_at = now(), error = $4
+        WHERE campaign_id = $1 AND email = $2`,
+      [campaignId, email, result.sent, result.error?.slice(0, 500) ?? null],
+    );
+  }
+
   async saveNotice(notice: Omit<Notice, 'createdAt' | 'updatedAt'>) {
     const { rows } = await this.pool.query<NoticeRow>(
       `INSERT INTO notices (id, kind, title, message, starts_at, ends_at,
@@ -1462,6 +1637,7 @@ export class PostgresStore implements Store {
       poorAll,
       versions,
       background,
+      trend,
     ] = await Promise.all([
       this.pool.query(
         `SELECT count(*)::int AS reports,
@@ -1586,6 +1762,31 @@ export class PostgresStore implements Store {
             AND ${versionIs}`,
         window,
       ),
+      this.pool.query(
+        `SELECT date_bin(make_interval(secs => $3), created_at,
+                         timestamptz '1970-01-01 00:00:00+00') AS at,
+                round(coalesce(sum(visible_ms) FILTER (WHERE visible_ms > 0), 0)
+                      / 60000.0)::int AS minutes,
+                count(*) FILTER (WHERE visible_ms > 0)::int AS reports,
+                count(*) FILTER (WHERE poor AND visible_ms > 0)::int AS poor,
+                (percentile_cont(0.5) WITHIN GROUP (ORDER BY rtt_p50)
+                   FILTER (WHERE visible_ms > 0))::int AS rtt_median,
+                (percentile_cont(0.95) WITHIN GROUP (ORDER BY rtt_p95)
+                   FILTER (WHERE visible_ms > 0))::int AS rtt_p95,
+                coalesce(sum(slow_frame_ms) FILTER (WHERE visible_ms > 0), 0)::int
+                  AS frozen_ms,
+                coalesce(sum(reconnects) FILTER (WHERE visible_ms > 0), 0)::int
+                  AS reconnects,
+                coalesce(sum(reconnects) FILTER (WHERE visible_ms = 0), 0)::int
+                  AS background_reconnects,
+                coalesce(sum(errors), 0)::int AS errors
+           FROM board_metrics
+          WHERE created_at > now() - make_interval(hours => $1)
+            AND ${versionIs}
+          GROUP BY 1
+          ORDER BY 1`,
+        [hours, onlyVersion, bucketSeconds(hours)],
+      ),
     ]);
     const releases = versions.rows.map((row) => row.first_seen_at.getTime());
     const sides = classifyPoor(
@@ -1693,6 +1894,7 @@ export class PostgresStore implements Store {
         poor: row.poor,
       })),
       onlyVersion,
+      trend: buildTrend(hours, trend.rows, poorAll.rows, sides),
       hourly: hourly.rows.map((row) => ({
         hour: iso(row.hour),
         reports: row.reports,

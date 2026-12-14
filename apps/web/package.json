@@ -13,9 +13,11 @@
     "@vercel/analytics": "^2.0.1",
     "@vercel/speed-insights": "^2.0.0",
     "next": "^16.4.1",
+    "perfect-freehand": "^1.2.3",
     "qrcode": "^1.5.4",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "roughjs": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

@@ -1,5 +1,5 @@
 import { filename, type BoardObject } from './api';
-import { unionBounds } from './canvas';
+import { FONT_FILES, unionBounds } from './canvas';
 
 const PADDING = 40;
 const MAX_PIXELS = 4096;
@@ -11,6 +11,29 @@ function download(blob: Blob, name: string) {
   anchor.download = name;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * The handwriting font as embedded @font-face rules: an exported SVG is
+ * drawn as an image, which cannot load fonts from the page.
+ */
+async function inlineFonts() {
+  try {
+    const faces = await Promise.all(
+      FONT_FILES.map(async ({ weight, url }) => {
+        const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+        let binary = '';
+        for (let index = 0; index < bytes.length; index += 0x8000)
+          binary += String.fromCharCode(
+            ...bytes.subarray(index, index + 0x8000),
+          );
+        return `@font-face{font-family:'Kalam';font-weight:${weight};src:url(data:font/woff2;base64,${btoa(binary)}) format('woff2')}`;
+      }),
+    );
+    return `<style>${faces.join('')}</style>`;
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -36,7 +59,8 @@ export async function exportBoard(
     .querySelectorAll('[style]')
     .forEach((node) => node.removeAttribute('style'));
   await inlineImages(clone);
-  const markup = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}" viewBox="${x} ${y} ${width} ${height}"><rect x="${x}" y="${y}" width="${width}" height="${height}" fill="#fffefa"/>${new XMLSerializer().serializeToString(clone)}</svg>`;
+  const fonts = await inlineFonts();
+  const markup = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}" viewBox="${x} ${y} ${width} ${height}">${fonts}<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="#fffefa"/>${new XMLSerializer().serializeToString(clone)}</svg>`;
   const svgBlob = new Blob([markup], { type: 'image/svg+xml' });
   if (format === 'svg') {
     download(svgBlob, filename(title, 'svg'));

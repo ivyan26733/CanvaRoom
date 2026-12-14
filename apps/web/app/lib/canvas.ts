@@ -3,7 +3,12 @@ import type { BoardObject, Page } from './api';
 export type Point = { x: number; y: number };
 export type Bounds = { x: number; y: number; width: number; height: number };
 
-export const FONT_FAMILY = 'Inter, ui-sans-serif, system-ui, Arial, sans-serif';
+/** Board text is handwritten; the font is self-hosted in /public/fonts. */
+export const FONT_FAMILY = 'Kalam, "Segoe Print", "Comic Sans MS", cursive';
+export const FONT_FILES = [
+  { weight: 400, url: '/fonts/kalam-400.woff2' },
+  { weight: 700, url: '/fonts/kalam-700.woff2' },
+];
 export const STICKY_PADDING = 16;
 export const LINE_HEIGHT = 1.3;
 
@@ -306,6 +311,21 @@ export function arrowShaft(points: readonly number[], strokeWidth: number) {
 /** Translucent fill derived from a stroke colour, e.g. #458a72 → #458a7224. */
 export function tint(color: string, alpha: string) {
   return `${color.slice(0, 7)}${alpha}`;
+}
+
+/**
+ * Text colour that reads on a sticky note: dark on light notes, light on
+ * dark ones. A translucent note colour is blended over its paper first.
+ */
+export function stickyInk(fill: string) {
+  const alpha = fill.length === 9 ? parseInt(fill.slice(7), 16) / 255 : 1;
+  const [r, g, b] = [1, 3, 5].map((start) => {
+    const channel = parseInt(fill.slice(start, start + 2), 16);
+    const paper = [0xff, 0xfd, 0xf6][(start - 1) / 2]!;
+    return (channel * alpha + paper * (1 - alpha)) / 255;
+  }) as [number, number, number];
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return luminance < 0.5 ? '#fffdf6' : '#22201c';
 }
 
 /** Applies create/update/delete operations to a list of objects. */
