@@ -96,7 +96,12 @@ import {
 } from './payments.js';
 import { checkoutFor } from './checkout.js';
 import { errorSummary, trail } from './checkout-log.js';
-import { boardReportSchema, KEEP_METRICS_DAYS, summarise } from './perf.js';
+import {
+  boardReportBatchSchema,
+  boardReportSchema,
+  KEEP_METRICS_DAYS,
+  summarise,
+} from './perf.js';
 import { ONLINE_SECONDS, PostgresStore } from './pg-store.js';
 import {
   CURRENCIES,
@@ -728,27 +733,40 @@ app.post('/api/presence', async (request, reply) => {
   return { ok: true };
 });
 
-// A minute of an open board, as the browser measured it: connection speed,
-// save delays, screen freezes, reconnects and errors. Stored for the admin
-// console; a poor minute is also logged as perf=poor, with who and where, so
-// it can be found in the Vercel logs.
+// Minutes of open boards, as the browser measured them: connection speed,
+// save delays, screen freezes, reconnects and errors. The browser saves them
+// up and sends a batch at most about once an hour, so this runs rarely.
+// Stored for the admin console; poor minutes are also logged as perf=poor,
+// with who and where, so they can be found in the Vercel logs.
 app.post('/api/telemetry', async (request, reply) => {
   const user = await currentUser(request, reply);
   if (!user) return;
   if (!(await allow(reply, `telemetry:${user.id}`, 8, 60))) return;
-  const body = boardReportSchema.safeParse(request.body);
-  if (!body.success) return apiError(reply, 400, 'Invalid report.');
+  // One minute on its own is what older pages send.
+  const batch = boardReportBatchSchema.safeParse(request.body);
+  const single = batch.success
+    ? undefined
+    : boardReportSchema.safeParse(request.body);
+  const reports = batch.success
+    ? batch.data.reports
+    : single?.success
+      ? [single.data]
+      : undefined;
+  if (!reports) return apiError(reply, 400, 'Invalid report.');
   const country = request.headers['x-vercel-ip-country'];
-  const row = summarise(body.data, {
-    id: randomUUID(),
-    userId: user.id,
-    guest: Boolean(user.guest),
-    ...(typeof country === 'string' ? { country } : {}),
-  });
-  if (row.poor)
+  const rows = reports.map((report) =>
+    summarise(report, {
+      id: randomUUID(),
+      userId: user.id,
+      guest: Boolean(user.guest),
+      ...(typeof country === 'string' ? { country } : {}),
+    }),
+  );
+  for (const row of rows.filter((item) => item.poor))
     request.log.warn(
       {
         perf: 'poor',
+        at: row.createdAt.toISOString(),
         reasons: row.reasons,
         userId: row.userId,
         boardId: row.boardId,
@@ -767,11 +785,12 @@ app.post('/api/telemetry', async (request, reply) => {
     );
   if (adminStore) {
     await adminStore
-      .addBoardMetric(row)
+      .addBoardMetrics(rows)
       .catch((error: unknown) =>
-        request.log.error(error, 'Could not store a board performance report'),
+        request.log.error(error, 'Could not store board performance reports'),
       );
-    await noteVersions(row.appVersion, request);
+    for (const version of new Set(rows.map((row) => row.appVersion)))
+      await noteVersions(version, request);
   }
   return reply.code(204).send();
 });

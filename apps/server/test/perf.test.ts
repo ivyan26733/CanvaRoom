@@ -8,8 +8,15 @@ import pg from 'pg';
 const { migrate } = await import('../src/db.js');
 const { PostgresStore } = await import('../src/pg-store.js');
 const { MemoryStore } = await import('../src/store.js');
-const { boardReportSchema, classifyPoor, percentile, summarise } =
-  await import('../src/perf.js');
+const {
+  boardReportBatchSchema,
+  boardReportSchema,
+  classifyPoor,
+  MAX_REPORTS_PER_BATCH,
+  percentile,
+  reportTime,
+  summarise,
+} = await import('../src/perf.js');
 type PoorMinute = import('../src/perf.js').PoorMinute;
 type BoardReport = import('../src/perf.js').BoardReport;
 
@@ -145,8 +152,8 @@ describe('performance reports in Postgres', () => {
       }),
       { id: unique('m_'), userId, guest: false, country: 'US' },
     );
-    await store.addBoardMetric(smooth);
-    await store.addBoardMetric(laggy);
+    await store.addBoardMetrics([smooth]);
+    await store.addBoardMetrics([laggy]);
     const overview = await store.performanceOverview(1);
     assert.ok(overview.totals.reports >= 2);
     assert.ok(overview.totals.poor >= 1);
@@ -258,7 +265,7 @@ describe('versions in Postgres', () => {
       { ...report({ errors: 1, firstError: 'Boom' }), version },
       { id: unique('m_'), userId, guest: false },
     );
-    await store.addBoardMetric(row);
+    await store.addBoardMetrics([row]);
     const only = await store.performanceOverview(1, version);
     assert.equal(only.totals.reports, 1);
     assert.equal(only.sides.ours, 1);
@@ -287,8 +294,8 @@ describe('background tabs in Postgres', () => {
       },
       { id: unique('m_'), userId, guest: false },
     );
-    await store.addBoardMetric(seen);
-    await store.addBoardMetric(unseen);
+    await store.addBoardMetrics([seen]);
+    await store.addBoardMetrics([unseen]);
     const overview = await store.performanceOverview(1, version);
     assert.equal(overview.totals.reports, 1);
     assert.equal(overview.totals.poor, 1);
@@ -296,5 +303,63 @@ describe('background tabs in Postgres', () => {
     assert.equal(overview.worst[0]!.id, seen.id);
     assert.equal(overview.background.minutes, 1);
     assert.equal(overview.background.reconnects, 1);
+  });
+});
+
+describe('batches of minutes', () => {
+  test('are accepted up to the limit', () => {
+    const many = Array.from({ length: MAX_REPORTS_PER_BATCH }, () => report());
+    assert.ok(boardReportBatchSchema.safeParse({ reports: many }).success);
+    assert.ok(
+      !boardReportBatchSchema.safeParse({ reports: [...many, report()] })
+        .success,
+    );
+    assert.ok(!boardReportBatchSchema.safeParse({ reports: [] }).success);
+  });
+
+  test('keep the time each minute happened', () => {
+    const now = Date.UTC(2026, 11, 14, 12);
+    const hourAgo = now - 3_600_000;
+    assert.equal(reportTime(report({ at: hourAgo }), now).getTime(), hourAgo);
+    // No stamp, a stamp from the future, or a stamp from a wrong clock.
+    assert.equal(reportTime(report(), now).getTime(), now);
+    assert.equal(
+      reportTime(report({ at: now + 3_600_000 }), now).getTime(),
+      now,
+    );
+    assert.equal(
+      reportTime(report({ at: now - 30 * 86_400_000 }), now).getTime(),
+      now,
+    );
+    // A clock a few seconds fast still counts as now.
+    assert.equal(reportTime(report({ at: now + 5_000 }), now).getTime(), now);
+  });
+});
+
+describe('a batch in Postgres', () => {
+  test('is stored in one go, each minute at its own time', async (t) => {
+    if (!store) return t.skip('no TEST_DATABASE_URL');
+    const version = unique('batch')
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 30);
+    const userId = unique('batch_user_');
+    const at = Date.now() - 90 * 60_000;
+    const rows = [0, 1, 2].map((minute) =>
+      summarise(
+        { ...report(), version, at: at + minute * 60_000 },
+        { id: unique('m_'), userId, guest: false },
+      ),
+    );
+    await store.addBoardMetrics(rows);
+    const overview = await store.performanceOverview(3, version);
+    assert.equal(overview.totals.reports, 3);
+    const stored = await pool!.query<{ created_at: Date }>(
+      'SELECT created_at FROM board_metrics WHERE user_id = $1 ORDER BY created_at',
+      [userId],
+    );
+    assert.deepEqual(
+      stored.rows.map((row) => row.created_at.getTime()),
+      [at, at + 60_000, at + 120_000],
+    );
   });
 });

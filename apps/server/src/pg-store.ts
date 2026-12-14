@@ -1356,53 +1356,60 @@ export class PostgresStore implements Store {
     };
   }
 
-  async addBoardMetric(row: BoardMetricRow) {
+  /** Stores several minutes in one statement. */
+  async addBoardMetrics(rows: BoardMetricRow[]) {
+    if (!rows.length) return;
+    const values = rows.map((row) => [
+      row.id,
+      row.createdAt,
+      row.userId,
+      row.guest,
+      row.boardId,
+      row.visibleMs,
+      row.rttP50,
+      row.rttP95,
+      row.rttMax,
+      row.saveP50,
+      row.saveP95,
+      row.saveMax,
+      row.saves,
+      row.reconnects,
+      row.rejected,
+      row.offlineMs,
+      row.slowFrames,
+      row.slowFrameMs,
+      row.worstFrameMs,
+      row.errors,
+      row.firstError,
+      row.objects,
+      row.zoom,
+      row.mobile,
+      row.browser,
+      row.os,
+      row.cores,
+      row.memoryGb,
+      row.network,
+      row.screen,
+      row.country,
+      row.poor,
+      row.reasons,
+      row.appVersion,
+    ]);
+    const width = values[0]!.length;
+    const placeholders = values.map(
+      (_, index) =>
+        `(${Array.from({ length: width }, (_, column) => `$${index * width + column + 1}`).join(', ')})`,
+    );
     await this.pool.query(
       `INSERT INTO board_metrics (
-         id, user_id, guest, board_id, visible_ms,
+         id, created_at, user_id, guest, board_id, visible_ms,
          rtt_p50, rtt_p95, rtt_max, save_p50, save_p95, save_max, saves,
          reconnects, rejected, offline_ms, slow_frames, slow_frame_ms,
          worst_frame_ms, errors, first_error, objects, zoom, mobile, browser,
          os, cores, memory_gb, network, screen, country, poor, reasons,
          app_version)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-               $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-               $27, $28, $29, $30, $31, $32, $33)`,
-      [
-        row.id,
-        row.userId,
-        row.guest,
-        row.boardId,
-        row.visibleMs,
-        row.rttP50,
-        row.rttP95,
-        row.rttMax,
-        row.saveP50,
-        row.saveP95,
-        row.saveMax,
-        row.saves,
-        row.reconnects,
-        row.rejected,
-        row.offlineMs,
-        row.slowFrames,
-        row.slowFrameMs,
-        row.worstFrameMs,
-        row.errors,
-        row.firstError,
-        row.objects,
-        row.zoom,
-        row.mobile,
-        row.browser,
-        row.os,
-        row.cores,
-        row.memoryGb,
-        row.network,
-        row.screen,
-        row.country,
-        row.poor,
-        row.reasons,
-        row.appVersion,
-      ],
+       VALUES ${placeholders.join(',\n              ')}`,
+      values.flat(),
     );
   }
 

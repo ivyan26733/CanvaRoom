@@ -1,9 +1,10 @@
 import { z } from 'zod';
 
 /**
- * Board performance reports: what the browser sends once a minute while a
- * board is open (apps/web/app/lib/board-metrics.ts), how it is summarised for
- * storage, and when it counts as a poor experience worth a look.
+ * Board performance reports: what the browser measures for each minute a
+ * board is open and sends in batches (apps/web/app/lib/board-metrics.ts), how
+ * each minute is summarised for storage, and when it counts as a poor
+ * experience worth a look.
  */
 
 const ms = z.number().finite().min(0).max(3_600_000);
@@ -15,6 +16,8 @@ export const boardReportSchema = z.object({
     .string()
     .regex(/^[a-z0-9]{1,40}$/)
     .optional(),
+  /** When the minute ended (ms since 1970); minutes are sent in batches. */
+  at: z.number().int().positive().optional(),
   visibleMs: ms,
   rtt: z.array(ms).max(500),
   saves: z.array(ms).max(500),
@@ -41,6 +44,28 @@ export const boardReportSchema = z.object({
 });
 
 export type BoardReport = z.infer<typeof boardReportSchema>;
+
+/** The most minutes one request may carry. */
+export const MAX_REPORTS_PER_BATCH = 120;
+
+/** Several minutes at once, saved up by the browser. */
+export const boardReportBatchSchema = z.object({
+  reports: z.array(boardReportSchema).min(1).max(MAX_REPORTS_PER_BATCH),
+});
+
+/** A stamp older than this is taken for a wrong clock. */
+const OLDEST_REPORT_MS = 7 * 86_400_000;
+
+/**
+ * When a minute happened: the time the browser stamped on it, unless that is
+ * missing, in the future, or too old (a wrong clock), in which case now.
+ */
+export function reportTime(report: BoardReport, now = Date.now()) {
+  const at = report.at;
+  return at && at <= now + 60_000 && at > now - OLDEST_REPORT_MS
+    ? new Date(Math.min(at, now))
+    : new Date(now);
+}
 
 /** Thresholds past which a minute on a board felt bad. */
 export const POOR = {
@@ -105,6 +130,7 @@ export function poorReasons(summary: {
 
 export type BoardMetricRow = {
   id: string;
+  createdAt: Date;
   appVersion: string | null;
   userId: string;
   guest: boolean;
@@ -164,6 +190,7 @@ export function summarise(
   });
   return {
     id: who.id,
+    createdAt: reportTime(report),
     appVersion: report.version ?? null,
     userId: who.userId,
     guest: who.guest,
