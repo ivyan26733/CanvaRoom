@@ -1,3 +1,18 @@
+@font-face {
+  font-family: 'Kalam';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/kalam-400.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Kalam';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/kalam-700.woff2') format('woff2');
+}
+
 /* ==========================================================================
    CanvaRoom — paper, ink, and one loud colour.
    ========================================================================== */
@@ -25,6 +40,8 @@
   --danger: #d92d20;
   --danger-soft: #d92d2014;
   --canvas: #f7f6f2;
+  /* The default ink: black on a light board, near-white on a dark one. */
+  --board-ink: #1b1b1b;
   --grid: #c9c4b9;
   --scrim: rgb(20 20 19 / 42%);
   --shadow-1: 0 1px 2px rgb(20 20 19 / 6%), 0 0 0 1px rgb(20 20 19 / 6%);
@@ -66,6 +83,7 @@
   --danger: #ff6b5e;
   --danger-soft: #ff6b5e1c;
   --canvas: #131312;
+  --board-ink: #ecebe6;
   --grid: #34332f;
   --scrim: rgb(0 0 0 / 60%);
   --shadow-1: 0 0 0 1px rgb(255 255 255 / 7%);
@@ -2216,6 +2234,11 @@ kbd {
 }
 .dark
   :is(.objects-layer, .remote-drafts, .local-overlay, .board-preview)
+  [fill='#1b1b1b66'] {
+  fill: #ecebe666;
+}
+.dark
+  :is(.objects-layer, .remote-drafts, .local-overlay, .board-preview)
   :is([stroke='#1f2d27']) {
   stroke: #ecebe6;
 }
@@ -3084,7 +3107,9 @@ kbd {
     0 0 0 4px var(--ink);
 }
 .dark .swatch[style*='#1b1b1b'] {
-  box-shadow: inset 0 0 0 1.5px #ffffff38;
+  /* The default ink is drawn light on a dark board, so show it light. */
+  --swatch: #ecebe6 !important;
+  box-shadow: inset 0 0 0 1.5px #00000038;
 }
 .swatch.custom {
   overflow: hidden;

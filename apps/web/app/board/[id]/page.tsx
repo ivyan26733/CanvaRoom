@@ -32,6 +32,7 @@ import {
   applyOperations,
   defaultFontSize,
   FONT_FAMILY,
+  FONT_FILES,
   encloses,
   freeSpot,
   isBoxShape,
@@ -41,6 +42,8 @@ import {
   pageOf,
   round,
   STICKY_PADDING,
+  stickyInk,
+  tint,
   unionBounds,
   type Bounds,
   type BoxShape,
@@ -274,6 +277,22 @@ export default function BoardPage() {
   const me: User | null | undefined = isLocal ? LOCAL_USER : authUser;
   const meId = me?.id;
   const [board, setBoard] = useState<Board | null>(null);
+  // Text is laid out by measuring the handwriting font, so lay it out again
+  // once that font has loaded.
+  const [fontsReady, setFontsReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void Promise.all(
+      FONT_FILES.map(({ weight }) =>
+        document.fonts.load(`${weight} 16px ${FONT_FAMILY}`),
+      ),
+    )
+      .catch(() => undefined)
+      .then(() => live && setFontsReady(true));
+    return () => {
+      live = false;
+    };
+  }, []);
   const [loadError, setLoadError] = useState('');
   const [objects, setObjects] = useState<BoardObject[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -2564,6 +2583,7 @@ export default function BoardPage() {
             <style>{`[data-oid="${CSS.escape(textEditor.object.id)}"]{visibility:hidden}`}</style>
           )}
           <g
+            key={fontsReady ? 'fonts' : 'fallback'}
             ref={objectLayerRef}
             className="objects-layer"
             style={
@@ -2663,13 +2683,19 @@ export default function BoardPage() {
               lineHeight: LINE_HEIGHT,
               fontFamily: FONT_FAMILY,
               color:
-                editorObject.kind === 'sticky' ? '#22201c' : editorObject.color,
+                editorObject.kind === 'sticky'
+                  ? stickyInk(
+                      editorObject.fillColor ?? tint(editorObject.color, '59'),
+                    )
+                  : editorObject.color === COLORS[0]
+                    ? 'var(--board-ink)'
+                    : editorObject.color,
               ...(editorObject.kind === 'sticky'
                 ? {
                     width: (editorObject.width ?? 200) * view.zoom,
                     height: (editorObject.height ?? 200) * view.zoom,
                     padding: STICKY_PADDING * view.zoom,
-                    background: `linear-gradient(${editorObject.color.slice(0, 7)}59, ${editorObject.color.slice(0, 7)}59), #fffdf6`,
+                    background: `linear-gradient(${editorObject.fillColor ?? tint(editorObject.color, '59')}, ${editorObject.fillColor ?? tint(editorObject.color, '59')}), #fffdf6`,
                   }
                 : {
                     width:
