@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { BoardShape } from '../board/[id]/board-shape';
+import { BoardShape, PencilFilter } from '../board/[id]/board-shape';
 import { api, type BoardObject } from '../lib/api';
 import { unionBounds } from '../lib/canvas';
 
@@ -57,6 +57,7 @@ export function BoardPreview({
           preserveAspectRatio="xMidYMid meet"
           aria-hidden="true"
         >
+          <PencilFilter />
           {preview!.objects.map((object) =>
             object.kind === 'image' ? (
               <rect

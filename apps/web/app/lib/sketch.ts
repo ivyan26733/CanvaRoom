@@ -28,7 +28,7 @@ function seedOf(id: string) {
 /** Small shapes wobble less, so a tiny box still reads as a box. */
 function roughness(width: number, height: number) {
   const size = Math.min(width, height);
-  return size < 24 ? 0.4 : size < 60 ? 0.8 : 1.1;
+  return size < 24 ? 0.6 : size < 60 ? 1.1 : 1.6;
 }
 
 /**
@@ -84,7 +84,7 @@ export function sketchShape(
     stroke: item.color,
     strokeWidth: item.strokeWidth,
     roughness: roughness(width, height),
-    bowing: 0.8,
+    bowing: 1.2,
     preserveVertices: true,
   };
   switch (item.kind) {
