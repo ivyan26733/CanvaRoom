@@ -32,6 +32,7 @@ import {
   applyOperations,
   defaultFontSize,
   FONT_FAMILY,
+  FONT_FILES,
   encloses,
   freeSpot,
   isBoxShape,
@@ -274,6 +275,22 @@ export default function BoardPage() {
   const me: User | null | undefined = isLocal ? LOCAL_USER : authUser;
   const meId = me?.id;
   const [board, setBoard] = useState<Board | null>(null);
+  // Text is laid out by measuring the handwriting font, so lay it out again
+  // once that font has loaded.
+  const [fontsReady, setFontsReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void Promise.all(
+      FONT_FILES.map(({ weight }) =>
+        document.fonts.load(`${weight} 16px ${FONT_FAMILY}`),
+      ),
+    )
+      .catch(() => undefined)
+      .then(() => live && setFontsReady(true));
+    return () => {
+      live = false;
+    };
+  }, []);
   const [loadError, setLoadError] = useState('');
   const [objects, setObjects] = useState<BoardObject[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -2564,6 +2581,7 @@ export default function BoardPage() {
             <style>{`[data-oid="${CSS.escape(textEditor.object.id)}"]{visibility:hidden}`}</style>
           )}
           <g
+            key={fontsReady ? 'fonts' : 'fallback'}
             ref={objectLayerRef}
             className="objects-layer"
             style={

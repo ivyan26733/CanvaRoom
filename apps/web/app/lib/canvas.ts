@@ -3,7 +3,12 @@ import type { BoardObject, Page } from './api';
 export type Point = { x: number; y: number };
 export type Bounds = { x: number; y: number; width: number; height: number };
 
-export const FONT_FAMILY = 'Inter, ui-sans-serif, system-ui, Arial, sans-serif';
+/** Board text is handwritten; the font is self-hosted in /public/fonts. */
+export const FONT_FAMILY = 'Kalam, "Segoe Print", "Comic Sans MS", cursive';
+export const FONT_FILES = [
+  { weight: 400, url: '/fonts/kalam-400.woff2' },
+  { weight: 700, url: '/fonts/kalam-700.woff2' },
+];
 export const STICKY_PADDING = 16;
 export const LINE_HEIGHT = 1.3;
 

@@ -1,8 +1,6 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import type { BoardObject } from '../../lib/api';
 import {
-  arrowHead,
-  arrowShaft,
   defaultFontSize,
   BOX_SHAPES,
   FONT_FAMILY,
@@ -10,10 +8,10 @@ import {
   LINE_HEIGHT,
   objectBounds,
   shapeOutline,
-  smoothPath,
   STICKY_PADDING,
   tint,
 } from '../../lib/canvas';
+import { inkPath, sketchShape } from '../../lib/sketch';
 
 export const RESIZABLE = new Set<BoardObject['kind']>([
   ...BOX_SHAPES,
@@ -43,42 +41,64 @@ const hitWidth = (item: BoardObject) => ({
   strokeWidth: `max(${item.strokeWidth + 4}px, var(--hit-width, 14px))`,
 });
 
+/** The hand-drawn strokes and fills of a shape, line or arrow. */
+function Sketch({ item, fill }: { item: BoardObject; fill: string }) {
+  const width = Math.max(1, item.width ?? 1);
+  const height = Math.max(1, item.height ?? 1);
+  const parts = useMemo(
+    () => sketchShape(item, width, height, fill),
+    [item, width, height, fill],
+  );
+  return parts.map((part, index) => (
+    <path
+      key={index}
+      d={part.d}
+      fill={part.fill}
+      stroke={part.stroke}
+      strokeWidth={part.strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      pointerEvents="none"
+    />
+  ));
+}
+
 function Shape({ item }: { item: BoardObject }) {
   const stroke = item.color;
   const width = Math.max(1, item.width ?? 1);
   const height = Math.max(1, item.height ?? 1);
   const fill = item.fillColor ?? tint(stroke, '1f');
+  const ink = useMemo(
+    () =>
+      item.kind === 'path'
+        ? inkPath(item.points ?? [], item.strokeWidth, item.color.length === 9)
+        : '',
+    [item.kind, item.points, item.strokeWidth, item.color],
+  );
   switch (item.kind) {
     case 'path': {
-      const d = smoothPath(item.points ?? []);
+      const points = item.points ?? [];
+      // The hit target follows the raw samples; the ink is drawn over it.
+      const hit = points.length
+        ? `M${points.slice(0, 2).join(' ')}${points.length > 2 ? `L${points.slice(2).join(' ')}` : 'l0.01 0'}`
+        : '';
       return (
         <>
           <path
-            d={d}
+            d={hit}
             fill="none"
             stroke="transparent"
             style={hitWidth(item)}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <path
-            d={d}
-            fill="none"
-            stroke={stroke}
-            strokeWidth={item.strokeWidth}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          <path d={ink} fill={stroke} pointerEvents="none" />
         </>
       );
     }
     case 'line':
     case 'arrow': {
       const points = item.points ?? [0, 0, width, height];
-      const d =
-        item.kind === 'arrow'
-          ? arrowShaft(points, item.strokeWidth)
-          : `M${points[0]} ${points[1]}L${points[2]} ${points[3]}`;
       return (
         <>
           <path
@@ -87,48 +107,12 @@ function Shape({ item }: { item: BoardObject }) {
             style={hitWidth(item)}
             strokeLinecap="round"
           />
-          <path
-            d={d}
-            fill="none"
-            stroke={stroke}
-            strokeWidth={item.strokeWidth}
-            strokeLinecap="round"
-          />
-          {item.kind === 'arrow' && (
-            <polygon
-              points={arrowHead(points, item.strokeWidth)}
-              fill={stroke}
-              stroke={stroke}
-              strokeWidth={Math.min(2, item.strokeWidth)}
-              strokeLinejoin="round"
-            />
-          )}
+          <Sketch item={item} fill="none" />
         </>
       );
     }
     case 'rect':
-      return (
-        <rect
-          width={width}
-          height={height}
-          rx={Math.min(10, width / 4, height / 4)}
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={item.strokeWidth}
-        />
-      );
     case 'ellipse':
-      return (
-        <ellipse
-          cx={width / 2}
-          cy={height / 2}
-          rx={width / 2}
-          ry={height / 2}
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={item.strokeWidth}
-        />
-      );
     case 'diamond':
     case 'triangle':
     case 'right-triangle':
@@ -139,24 +123,23 @@ function Shape({ item }: { item: BoardObject }) {
     case 'star':
     case 'cylinder':
     case 'bubble': {
-      const outline = shapeOutline(item.kind, width, height)!;
+      // A clean, invisible outline keeps the whole shape clickable, even
+      // between the hatching lines.
+      const hit =
+        item.kind === 'rect'
+          ? `M0 0H${width}V${height}H0Z`
+          : item.kind === 'ellipse'
+            ? `M0 ${height / 2}A${width / 2} ${height / 2} 0 1 0 ${width} ${height / 2}A${width / 2} ${height / 2} 0 1 0 0 ${height / 2}Z`
+            : shapeOutline(item.kind, width, height)!.d;
       return (
         <>
           <path
-            d={outline.d}
-            fill={fill}
-            stroke={stroke}
+            d={hit}
+            fill="transparent"
+            stroke="transparent"
             strokeWidth={item.strokeWidth}
-            strokeLinejoin="round"
           />
-          {outline.detail && (
-            <path
-              d={outline.detail}
-              fill="none"
-              stroke={stroke}
-              strokeWidth={item.strokeWidth}
-            />
-          )}
+          <Sketch item={item} fill={fill} />
         </>
       );
     }
@@ -173,14 +156,27 @@ function Shape({ item }: { item: BoardObject }) {
       );
       return (
         <>
-          <rect y="3" width={width} height={height} rx="6" fill="#1b1b1b14" />
-          <rect width={width} height={height} rx="6" fill="#fffdf6" />
+          {/* A soft, lifted shadow, deeper toward the bottom like paper. */}
+          <rect
+            x="3"
+            y="8"
+            width={width - 6}
+            height={height - 4}
+            rx="8"
+            fill="#1b1b1b0d"
+          />
+          <rect y="2" width={width} height={height} rx="4" fill="#1b1b1b12" />
+          <rect width={width} height={height} rx="4" fill="#fffdf6" />
           <rect
             width={width}
             height={height}
-            rx="6"
+            rx="4"
             fill={item.fillColor ?? tint(stroke, '59')}
-            stroke={tint(stroke, '80')}
+          />
+          {/* A faint fold shading the lower-right corner. */}
+          <path
+            d={`M${width} ${height - Math.min(28, height / 4)}V${height - 4}Q${width} ${height} ${width - 4} ${height}H${width - Math.min(28, width / 4)}Z`}
+            fill="#1b1b1b0f"
           />
           <text
             fill="#22201c"
