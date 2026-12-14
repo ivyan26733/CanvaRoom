@@ -42,6 +42,8 @@ import {
   pageOf,
   round,
   STICKY_PADDING,
+  stickyInk,
+  tint,
   unionBounds,
   type Bounds,
   type BoxShape,
@@ -2681,13 +2683,19 @@ export default function BoardPage() {
               lineHeight: LINE_HEIGHT,
               fontFamily: FONT_FAMILY,
               color:
-                editorObject.kind === 'sticky' ? '#22201c' : editorObject.color,
+                editorObject.kind === 'sticky'
+                  ? stickyInk(
+                      editorObject.fillColor ?? tint(editorObject.color, '59'),
+                    )
+                  : editorObject.color === COLORS[0]
+                    ? 'var(--board-ink)'
+                    : editorObject.color,
               ...(editorObject.kind === 'sticky'
                 ? {
                     width: (editorObject.width ?? 200) * view.zoom,
                     height: (editorObject.height ?? 200) * view.zoom,
                     padding: STICKY_PADDING * view.zoom,
-                    background: `linear-gradient(${editorObject.color.slice(0, 7)}59, ${editorObject.color.slice(0, 7)}59), #fffdf6`,
+                    background: `linear-gradient(${editorObject.fillColor ?? tint(editorObject.color, '59')}, ${editorObject.fillColor ?? tint(editorObject.color, '59')}), #fffdf6`,
                   }
                 : {
                     width:

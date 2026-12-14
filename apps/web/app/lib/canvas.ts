@@ -313,6 +313,21 @@ export function tint(color: string, alpha: string) {
   return `${color.slice(0, 7)}${alpha}`;
 }
 
+/**
+ * Text colour that reads on a sticky note: dark on light notes, light on
+ * dark ones. A translucent note colour is blended over its paper first.
+ */
+export function stickyInk(fill: string) {
+  const alpha = fill.length === 9 ? parseInt(fill.slice(7), 16) / 255 : 1;
+  const [r, g, b] = [1, 3, 5].map((start) => {
+    const channel = parseInt(fill.slice(start, start + 2), 16);
+    const paper = [0xff, 0xfd, 0xf6][(start - 1) / 2]!;
+    return (channel * alpha + paper * (1 - alpha)) / 255;
+  }) as [number, number, number];
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return luminance < 0.5 ? '#fffdf6' : '#22201c';
+}
+
 /** Applies create/update/delete operations to a list of objects. */
 export function applyOperations(
   objects: readonly BoardObject[],

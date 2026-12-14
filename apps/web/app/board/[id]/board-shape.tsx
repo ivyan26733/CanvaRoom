@@ -9,6 +9,7 @@ import {
   objectBounds,
   shapeOutline,
   STICKY_PADDING,
+  stickyInk,
   tint,
 } from '../../lib/canvas';
 import { inkPath, sketchShape } from '../../lib/sketch';
@@ -144,6 +145,7 @@ function Shape({ item }: { item: BoardObject }) {
       );
     }
     case 'sticky': {
+      const note = item.fillColor ?? tint(stroke, '59');
       const fontSize = defaultFontSize(item);
       const layout = layoutText(
         item.text ?? '',
@@ -167,19 +169,14 @@ function Shape({ item }: { item: BoardObject }) {
           />
           <rect y="2" width={width} height={height} rx="4" fill="#1b1b1b12" />
           <rect width={width} height={height} rx="4" fill="#fffdf6" />
-          <rect
-            width={width}
-            height={height}
-            rx="4"
-            fill={item.fillColor ?? tint(stroke, '59')}
-          />
+          <rect width={width} height={height} rx="4" fill={note} />
           {/* A faint fold shading the lower-right corner. */}
           <path
             d={`M${width} ${height - Math.min(28, height / 4)}V${height - 4}Q${width} ${height} ${width - 4} ${height}H${width - Math.min(28, width / 4)}Z`}
             fill="#1b1b1b0f"
           />
           <text
-            fill="#22201c"
+            fill={stickyInk(note)}
             fontSize={fontSize}
             fontFamily={FONT_FAMILY}
             transform={`translate(0 ${STICKY_PADDING})`}
