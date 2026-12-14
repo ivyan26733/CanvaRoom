@@ -502,6 +502,9 @@ export class SessionRecorder {
     const editor = this.editorMarkup();
     if (editor) parts.push(editor);
     if (!parts.length) return null;
+    // Live strokes use the pencil filter that sits in the objects layer.
+    const pencil = this.stage.querySelector('[data-pencil]');
+    if (pencil) parts.unshift(serializer.serializeToString(pencil));
     return `${this.open(region, css)}${this.inlineImages(parts.join(''))}</svg>`;
   }
 

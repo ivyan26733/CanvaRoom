@@ -42,6 +42,58 @@ const hitWidth = (item: BoardObject) => ({
   strokeWidth: `max(${item.strokeWidth + 4}px, var(--hit-width, 14px))`,
 });
 
+const PENCIL = 'url(#pencil)';
+
+/**
+ * Pencil on paper: a fine noise roughens the edges of a stroke and lets the
+ * paper show through it as grain. Render it once in every SVG that shows
+ * board objects; it sits in the objects layer so exports carry it too.
+ */
+export function PencilFilter() {
+  return (
+    <defs data-pencil="">
+      <filter
+        id="pencil"
+        filterUnits="userSpaceOnUse"
+        x="-100000"
+        y="-100000"
+        width="200000"
+        height="200000"
+      >
+        <feTurbulence
+          type="fractalNoise"
+          baseFrequency="1.2"
+          numOctaves="2"
+          seed="3"
+          result="noise"
+        />
+        <feDisplacementMap
+          in="SourceGraphic"
+          in2="noise"
+          scale="1.8"
+          xChannelSelector="R"
+          yChannelSelector="G"
+          result="rough"
+        />
+        <feTurbulence
+          type="fractalNoise"
+          baseFrequency="2.2"
+          numOctaves="1"
+          seed="7"
+          result="fine"
+        />
+        <feColorMatrix
+          in="fine"
+          type="matrix"
+          values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -2.2 1.75"
+          result="grain"
+        />
+        <feComposite in="rough" in2="grain" operator="in" />
+      </filter>
+    </defs>
+  );
+}
+
 /** The hand-drawn strokes and fills of a shape, line or arrow. */
 function Sketch({ item, fill }: { item: BoardObject; fill: string }) {
   const width = Math.max(1, item.width ?? 1);
@@ -50,18 +102,21 @@ function Sketch({ item, fill }: { item: BoardObject; fill: string }) {
     () => sketchShape(item, width, height, fill),
     [item, width, height, fill],
   );
-  return parts.map((part, index) => (
-    <path
-      key={index}
-      d={part.d}
-      fill={part.fill}
-      stroke={part.stroke}
-      strokeWidth={part.strokeWidth}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      pointerEvents="none"
-    />
-  ));
+  return (
+    <g filter={PENCIL} pointerEvents="none">
+      {parts.map((part, index) => (
+        <path
+          key={index}
+          d={part.d}
+          fill={part.fill}
+          stroke={part.stroke}
+          strokeWidth={part.strokeWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
+    </g>
+  );
 }
 
 function Shape({ item }: { item: BoardObject }) {
@@ -93,7 +148,13 @@ function Shape({ item }: { item: BoardObject }) {
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <path d={ink} fill={stroke} pointerEvents="none" />
+          {/* Pens are pencil; markers stay smooth. */}
+          <path
+            d={ink}
+            fill={stroke}
+            filter={item.color.length === 9 ? undefined : PENCIL}
+            pointerEvents="none"
+          />
         </>
       );
     }

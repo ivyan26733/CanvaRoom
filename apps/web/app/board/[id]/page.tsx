@@ -71,7 +71,7 @@ import {
 } from '../../lib/billing';
 import { BOARD_NAV } from '../../lib/navigation';
 import { DASHBOARD } from '../../lib/next-url';
-import { BoardShape } from './board-shape';
+import { BoardShape, PencilFilter } from './board-shape';
 import { CallControls } from './call-controls';
 import { CanvasGuide } from './canvas-guide';
 import { ChatPanel } from './chat-panel';
@@ -2592,6 +2592,7 @@ export default function BoardPage() {
               } as React.CSSProperties
             }
           >
+            <PencilFilter />
             {pageObjects.map((item) => {
               const isSelected = selected.includes(item.id);
               return (
