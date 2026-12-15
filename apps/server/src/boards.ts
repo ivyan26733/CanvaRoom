@@ -1,10 +1,15 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
+  DEFAULT_PAGES,
+  FREE_BOARDS,
   tierEndsAt,
   tierOf,
+  TRIAL_BOARDS,
   type BoardMeta,
   type Role,
   type User,
 } from './models.js';
+import { store } from './store.js';
 
 /** What the board allows comes from its owner's plan. */
 export const boardTier = (board: BoardMeta, now = Date.now()) =>
@@ -63,4 +68,48 @@ export function publicBoard(board: BoardMeta, role: Role) {
       firstBoard: board.ownerFirstBoard ?? false,
     },
   };
+}
+
+export const inviteId = () => randomBytes(24).toString('base64url');
+
+/**
+ * Whether the account may own one more board: two on the trial, one on the
+ * free plan, any number on Premium. Gives how many it owns now, or why not.
+ */
+export async function boardSlotFor(
+  user: User,
+): Promise<{ owned: number } | { message: string }> {
+  const tier = tierOf(user.plan);
+  const owned = (await store.listBoards(user.id)).filter(
+    (board) => board.role === 'owner',
+  ).length;
+  if (tier === 'premium') return { owned };
+  const limit = tier === 'trial' ? TRIAL_BOARDS : FREE_BOARDS;
+  if (owned < limit) return { owned };
+  return {
+    message:
+      tier === 'trial'
+        ? `The free trial includes ${TRIAL_BOARDS} boards. Upgrade to Premium for unlimited boards.`
+        : 'Your free trial has ended, and the free plan keeps one board. Upgrade to Premium for unlimited boards.',
+  };
+}
+
+/** Settings for a new board owned by `user`, who owns `owned` boards so far. */
+export function newBoardMeta(user: User, title: string, owned: number) {
+  const now = new Date().toISOString();
+  const board: BoardMeta = {
+    id: randomUUID(),
+    title,
+    ownerId: user.id,
+    createdAt: now,
+    updatedAt: now,
+    locked: false,
+    members: { [user.id]: { role: 'owner', name: user.name } },
+    inviteToken: inviteId(),
+    inviteRevoked: false,
+    pages: DEFAULT_PAGES,
+    ...(user.plan ? { ownerPlan: user.plan } : {}),
+    ownerFirstBoard: owned === 0,
+  };
+  return board;
 }

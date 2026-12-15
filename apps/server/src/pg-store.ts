@@ -359,7 +359,8 @@ ON CONFLICT DO NOTHING`;
  */
 export class PostgresStore implements Store {
   constructor(
-    private readonly pool: pg.Pool,
+    /** Shared with modules that keep their own tables, like OAuth. */
+    readonly pool: pg.Pool,
     private readonly live: LiveStore,
   ) {}
 

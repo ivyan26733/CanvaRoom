@@ -425,3 +425,41 @@ CREATE TABLE IF NOT EXISTS account_library (
   installed_at timestamptz NOT NULL,
   PRIMARY KEY (account_id, pack_id)
 );
+
+-- AI assistants (Claude, ChatGPT, Cursor…) connected over MCP with OAuth.
+-- Apps register themselves; a grant is one person's "Allow" for one app and
+-- holds its rotating refresh token. Codes and tokens are stored as hashes.
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  id text PRIMARY KEY,
+  name text NOT NULL,
+  redirect_uris jsonb NOT NULL,
+  secret_hash text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash text PRIMARY KEY,
+  client_id text NOT NULL REFERENCES oauth_clients (id) ON DELETE CASCADE,
+  user_id text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  redirect_uri text NOT NULL,
+  code_challenge text NOT NULL,
+  scope text NOT NULL,
+  resource text,
+  expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_grants (
+  id text PRIMARY KEY,
+  client_id text NOT NULL REFERENCES oauth_clients (id) ON DELETE CASCADE,
+  user_id text NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  scope text NOT NULL,
+  refresh_hash text NOT NULL UNIQUE,
+  refresh_expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS oauth_grants_user_idx ON oauth_grants (user_id);
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  token_hash text PRIMARY KEY,
+  grant_id text NOT NULL REFERENCES oauth_grants (id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS oauth_tokens_grant_idx ON oauth_tokens (grant_id);

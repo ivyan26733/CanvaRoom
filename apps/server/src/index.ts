@@ -22,8 +22,11 @@ import {
   verifyPassword,
 } from './auth.js';
 import {
+  boardSlotFor,
   boardTier,
   canEdit,
+  inviteId,
+  newBoardMeta,
   editBlockedReason,
   openToOthers,
   premiumUnlocked,
@@ -116,11 +119,11 @@ import {
   termOfPlan,
   type PremiumPlan,
 } from './plans.js';
+import { registerMcp } from './mcp.js';
+import { isTokenPath, registerOAuth } from './oauth.js';
 import { pageIdSchema, pageNameSchema } from './schemas.js';
 import { TEMPLATES, templateObjects } from './templates.js';
 import {
-  DEFAULT_PAGES,
-  FREE_BOARDS,
   pageOf,
   providerOf,
   planOf,
@@ -181,19 +184,9 @@ const paymentRequired = (reply: FastifyReply, message: string) =>
  * not; otherwise returns how many boards it owns now.
  */
 const boardSlot = async (user: User, reply: FastifyReply) => {
-  const tier = tierOf(user.plan);
-  const owned = (await store.listBoards(user.id)).filter(
-    (board) => board.role === 'owner',
-  ).length;
-  if (tier === 'premium') return owned;
-  const limit = tier === 'trial' ? TRIAL_BOARDS : FREE_BOARDS;
-  if (owned < limit) return owned;
-  paymentRequired(
-    reply,
-    tier === 'trial'
-      ? `The free trial includes ${TRIAL_BOARDS} boards. Upgrade to Premium for unlimited boards.`
-      : 'Your free trial has ended, and the free plan keeps one board. Upgrade to Premium for unlimited boards.',
-  );
+  const slot = await boardSlotFor(user);
+  if ('owned' in slot) return slot.owned;
+  paymentRequired(reply, slot.message);
 };
 const currentUser = async (request: FastifyRequest, reply: FastifyReply) => {
   const user = await userFromRequest(request.raw);
@@ -244,7 +237,6 @@ const getAccess = async (boardId: string, userId: string) => {
   const membership = board?.members[userId];
   return board && membership ? { board, role: membership.role } : undefined;
 };
-const inviteId = () => randomBytes(24).toString('base64url');
 const ADMIN_COOKIE = 'cb_admin_session';
 const ADMIN_SESSION_TTL = 60 * 60 * 8;
 const adminStore = store instanceof PostgresStore ? store : undefined;
@@ -308,8 +300,10 @@ app.addHook('onRequest', async (request, reply) => {
     .header('X-Content-Type-Options', 'nosniff')
     .header('Referrer-Policy', 'strict-origin-when-cross-origin');
   // The session is a cookie, so refuse writes started by other websites.
+  // AI apps call the MCP and OAuth paths from anywhere, with tokens.
   if (
     !['GET', 'HEAD', 'OPTIONS'].includes(request.method) &&
+    !isTokenPath(request.url) &&
     !sameOrigin(request.raw)
   )
     return apiError(reply, 403, 'Cross-site request blocked.');
@@ -322,6 +316,11 @@ app.addHook('preHandler', async (request) => {
   if (url.startsWith('/api/billing') || url.startsWith('/api/admin'))
     await loadPrices();
 });
+
+// ---- AI assistants (MCP) ----
+
+registerOAuth(app, { currentUser, allow, clientIp });
+registerMcp(app, allow);
 
 // ---- Admin console ----
 
@@ -1470,21 +1469,7 @@ app.post('/api/boards', async (request, reply) => {
     return apiError(reply, 400, 'Board name must be 1–80 characters.');
   const owned = await boardSlot(user, reply);
   if (owned === undefined) return;
-  const now = new Date().toISOString();
-  const board: BoardMeta = {
-    id: randomUUID(),
-    title: body.data.title,
-    ownerId: user.id,
-    createdAt: now,
-    updatedAt: now,
-    locked: false,
-    members: { [user.id]: { role: 'owner', name: user.name } },
-    inviteToken: inviteId(),
-    inviteRevoked: false,
-    pages: DEFAULT_PAGES,
-    ...(user.plan ? { ownerPlan: user.plan } : {}),
-    ownerFirstBoard: owned === 0,
-  };
+  const board = newBoardMeta(user, body.data.title, owned);
   await store.createBoard(
     board,
     templateObjects(body.data.template ?? 'blank'),
