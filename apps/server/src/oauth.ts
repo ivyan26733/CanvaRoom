@@ -6,12 +6,17 @@ import {
 } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { currentSessionKey } from './auth.js';
 import {
+  ALL_BOARDS,
+  MAX_SCOPED_BOARDS,
   oauthStore,
+  type BoardScope,
   type OAuthClient,
   type OAuthGrant,
 } from './oauth-store.js';
 import type { User } from './models.js';
+import { store } from './store.js';
 
 /**
  * OAuth 2.1 for AI assistants that connect over MCP (Claude, ChatGPT,
@@ -30,6 +35,87 @@ const CODE_TTL_MS = 10 * 60 * 1000;
 const hash = (value: string) =>
   createHash('sha256').update(value).digest('base64url');
 const secret = () => randomBytes(32).toString('base64url');
+
+/** Control and text-direction characters, written as escapes on purpose. */
+const HIDDEN_CHARACTERS = new RegExp(
+  '[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]',
+  'g',
+);
+
+/**
+ * An app's self-chosen name, as shown on the consent page: no control or
+ * text-direction characters (which can disguise a name), spaces collapsed.
+ */
+export function cleanClientName(name: string | undefined) {
+  const cleaned = (name ?? '')
+    .replace(HIDDEN_CHARACTERS, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+  return cleaned || 'An AI assistant';
+}
+
+/** Where the app sends people back to, as shown on the consent page. */
+function returnsTo(uri: string) {
+  try {
+    const url = new URL(uri);
+    return url.protocol === 'https:' || url.protocol === 'http:'
+      ? url.host
+      : `${url.protocol.replace(/:$/, '')} app`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Ties the consent page's Allow to this person's session and this exact
+ * request, so another page can't submit an Allow for them. It is checked,
+ * and used up, when they decide.
+ */
+const consentToken = (
+  sessionKey: string,
+  params: { client_id: string; redirect_uri: string; code_challenge: string },
+) =>
+  hash(
+    `consent|${sessionKey}|${params.client_id}|${params.redirect_uri}|${params.code_challenge}`,
+  );
+const sameToken = (a: string, b: string) => {
+  const [x, y] = [Buffer.from(a), Buffer.from(b)];
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+/** Disconnects every AI app, e.g. after the password changes. */
+export const revokeAppsFor = (userId: string) =>
+  oauthStore.revokeAllFor(userId);
+
+const boardChoiceSchema = {
+  boards: z.enum(['all', 'chosen']).default('all'),
+  board_ids: z
+    .array(z.string().min(1).max(100))
+    .max(MAX_SCOPED_BOARDS)
+    .optional(),
+  allow_created: z.boolean().optional(),
+};
+
+/** The boards a person chose, keeping only boards they are actually on. */
+async function scopeFor(
+  userId: string,
+  choice: {
+    boards: 'all' | 'chosen';
+    board_ids?: string[] | undefined;
+    allow_created?: boolean | undefined;
+  },
+): Promise<BoardScope> {
+  if (choice.boards === 'all') return ALL_BOARDS;
+  const theirs = new Set(
+    (await store.listBoards(userId)).map((board) => board.id),
+  );
+  return {
+    all: false,
+    ids: [...new Set(choice.board_ids ?? [])].filter((id) => theirs.has(id)),
+    allowCreated: choice.allow_created ?? true,
+  };
+}
 
 /** The public address the request came in on, so previews work too. */
 export function originOf(request: FastifyRequest) {
@@ -246,7 +332,7 @@ export function registerOAuth(app: FastifyInstance, helpers: Helpers) {
     const clientSecret = method === 'none' ? undefined : secret();
     const client: OAuthClient = {
       id: randomUUID(),
-      name: body.data.client_name || 'An AI assistant',
+      name: cleanClientName(body.data.client_name),
       redirectUris: body.data.redirect_uris,
       ...(clientSecret ? { secretHash: hash(clientSecret) } : {}),
     };
@@ -273,26 +359,47 @@ export function registerOAuth(app: FastifyInstance, helpers: Helpers) {
       .object({
         client_id: z.string().max(100),
         redirect_uri: z.string().max(2000),
+        code_challenge: z.string().max(128).optional(),
       })
       .safeParse(request.query);
     if (!query.success)
       return reply.code(400).send({ error: 'This link is incomplete.' });
     const client = await oauthStore.getClient(query.data.client_id);
-    if (!client || !redirectMatches(client, query.data.redirect_uri))
+    if (
+      !client ||
+      !redirectAllowed(query.data.redirect_uri) ||
+      !redirectMatches(client, query.data.redirect_uri)
+    )
       return reply.code(400).send({
         error:
           'This connection link is not valid. Start again from your AI app.',
       });
-    return { name: client.name };
+    const session = currentSessionKey(request.raw);
+    return {
+      name: client.name,
+      returnsTo: returnsTo(query.data.redirect_uri),
+      ...(session && query.data.code_challenge
+        ? {
+            consentToken: consentToken(session, {
+              client_id: client.id,
+              redirect_uri: query.data.redirect_uri,
+              code_challenge: query.data.code_challenge,
+            }),
+          }
+        : {}),
+    };
   });
 
   app.post('/api/oauth/authorize', async (request, reply) => {
     const user = await currentUser(request, reply);
     if (!user) return;
+    if (!(await allow(reply, `oauth-authorize:${user.id}`, 30, 600))) return;
     const body = authorizeSchema
       .extend({
         access: z.enum(['edit', 'read']),
         decision: z.enum(['allow', 'deny']),
+        consent_token: z.string().max(100),
+        ...boardChoiceSchema,
       })
       .safeParse(request.body);
     if (!body.success)
@@ -303,11 +410,40 @@ export function registerOAuth(app: FastifyInstance, helpers: Helpers) {
       });
     const params = body.data;
     const client = await oauthStore.getClient(params.client_id);
-    if (!client || !redirectMatches(client, params.redirect_uri))
+    if (
+      !client ||
+      !redirectAllowed(params.redirect_uri) ||
+      !redirectMatches(client, params.redirect_uri)
+    )
       return reply.code(400).send({
         error:
           'This connection link is not valid. Start again from your AI app.',
       });
+    // The Allow must come from the consent page this session opened, once.
+    const session = currentSessionKey(request.raw);
+    if (
+      !session ||
+      !sameToken(params.consent_token, consentToken(session, params)) ||
+      (await store.hit(`oauth-consent:${params.consent_token}`, 3600)) > 1
+    )
+      return reply.code(400).send({
+        error:
+          'This page has expired. Start connecting again from your AI app.',
+      });
+    // Tokens are only for this site's MCP server (RFC 8707).
+    if (params.resource) {
+      let ours = false;
+      try {
+        ours = new URL(params.resource).origin === originOf(request);
+      } catch {
+        ours = false;
+      }
+      if (!ours)
+        return reply.code(400).send({
+          error:
+            'This connection link is for a different site. Start again from your AI app.',
+        });
+    }
     const back = new URL(params.redirect_uri);
     if (params.state) back.searchParams.set('state', params.state);
     back.searchParams.set('iss', originOf(request));
@@ -328,6 +464,7 @@ export function registerOAuth(app: FastifyInstance, helpers: Helpers) {
       codeChallenge: params.code_challenge,
       scope:
         params.access === 'edit' ? `${SCOPE_READ} ${SCOPE_WRITE}` : SCOPE_READ,
+      boards: await scopeFor(user.id, params),
       ...(params.resource ? { resource: params.resource } : {}),
       expiresAt: Date.now() + CODE_TTL_MS,
     });
@@ -418,6 +555,7 @@ export function registerOAuth(app: FastifyInstance, helpers: Helpers) {
         clientId: client.id,
         userId: code.userId,
         scope: code.scope,
+        boards: code.boards,
         refreshHash: hash(refreshToken),
         refreshExpiresAt: Date.now() + REFRESH_TTL_MS,
         createdAt: Date.now(),
@@ -429,7 +567,19 @@ export function registerOAuth(app: FastifyInstance, helpers: Helpers) {
     if (body.grant_type === 'refresh_token') {
       const given =
         typeof body.refresh_token === 'string' ? hash(body.refresh_token) : '';
-      const grant = given ? await oauthStore.grantByRefresh(given) : undefined;
+      const found = given ? await oauthStore.findRefresh(given) : undefined;
+      // An old refresh token coming back means a copy is in someone else's
+      // hands: end the whole connection, so neither copy works any more.
+      if (found?.reused) {
+        await oauthStore.revokeGrant(found.grant.userId, found.grant.id);
+        return oauthError(
+          reply,
+          400,
+          'invalid_grant',
+          'Please connect CanvaRoom again.',
+        );
+      }
+      const grant = found?.grant;
       if (
         !grant ||
         grant.clientId !== client.id ||
@@ -467,10 +617,16 @@ export function registerOAuth(app: FastifyInstance, helpers: Helpers) {
   });
 
   app.post('/oauth/revoke', async (request, reply) => {
+    if (!(await allow(reply, `oauth-revoke:${clientIp(request)}`, 60, 600)))
+      return;
     const body = (request.body ?? {}) as Record<string, unknown>;
-    if (typeof body.token === 'string') {
-      const grant = await oauthStore.grantByRefresh(hash(body.token));
-      if (grant) await oauthStore.revokeGrant(grant.userId, grant.id);
+    if (typeof body.token === 'string' && body.token.length <= 200) {
+      // Either kind of token ends the connection it belongs to.
+      const found = await oauthStore.findRefresh(hash(body.token));
+      const owner = found
+        ? { grantId: found.grant.id, userId: found.grant.userId }
+        : await oauthStore.tokenOwner(hash(body.token));
+      if (owner) await oauthStore.revokeGrant(owner.userId, owner.grantId);
     }
     // RFC 7009: the answer is the same whether or not the token existed.
     return reply.code(200).send({});
@@ -482,6 +638,20 @@ export function registerOAuth(app: FastifyInstance, helpers: Helpers) {
     const user = await currentUser(request, reply);
     if (!user) return;
     return oauthStore.listApps(user.id);
+  });
+
+  /** Changes which boards a connected app may use. */
+  app.put('/api/connections/:grantId/boards', async (request, reply) => {
+    const user = await currentUser(request, reply);
+    if (!user) return;
+    const { grantId } = request.params as { grantId: string };
+    const body = z.object(boardChoiceSchema).safeParse(request.body);
+    if (!body.success)
+      return reply.code(400).send({ error: 'Choose which boards to allow.' });
+    const boards = await scopeFor(user.id, body.data);
+    if (!(await oauthStore.setBoards(user.id, grantId, boards)))
+      return reply.code(404).send({ error: 'That connection was not found.' });
+    return { boards };
   });
 
   app.delete('/api/connections/:grantId', async (request, reply) => {

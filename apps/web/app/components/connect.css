@@ -337,6 +337,138 @@
   justify-self: center;
 }
 
+.consent-section {
+  display: grid;
+  gap: 8px;
+}
+.consent-section > h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.consent-return {
+  margin: 0;
+  font-size: 13px;
+  text-align: center;
+  color: var(--ink-3);
+}
+.consent-return b {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* ---- Choosing boards (consent page and profile) ---- */
+
+.board-picker {
+  display: grid;
+  gap: 10px;
+}
+.board-picker-list {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+}
+.board-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-3);
+}
+.board-picker-search input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.board-picker-search:focus-within {
+  border-color: var(--accent);
+}
+.board-picker-list ul {
+  display: grid;
+  gap: 2px;
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.board-picker-list li label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.board-picker-list li label:hover {
+  background: var(--surface);
+}
+.board-picker-list li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-picker-list input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.board-picker-empty {
+  margin: 0;
+  padding: 8px 6px;
+  font-size: 13.5px;
+  color: var(--ink-3);
+}
+.board-picker-count {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.board-picker-toggle {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  /* Lines its checkbox up with the board list's. */
+  padding: 8px 6px 0;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.board-picker-toggle input {
+  margin-top: 3px;
+}
+.board-picker-toggle span {
+  display: grid;
+  gap: 1px;
+}
+.board-picker-toggle b {
+  font-size: 14px;
+}
+.board-picker-toggle small {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.board-picker-list .loader {
+  justify-self: center;
+}
+
 /* ---- Connected apps on the profile ---- */
 
 .connected-apps {
@@ -363,6 +495,28 @@
 }
 .connected-apps small {
   color: var(--ink-3);
+}
+.connected-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.connect-boards-modal {
+  display: grid;
+  gap: 14px;
+  width: min(520px, 100%);
+}
+.connect-boards-modal h2 {
+  margin: 0;
+}
+@media (max-width: 520px) {
+  .connected-apps li {
+    flex-wrap: wrap;
+  }
+  .connected-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 
 @media (max-width: 520px) {

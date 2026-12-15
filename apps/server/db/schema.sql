@@ -463,3 +463,14 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
   expires_at timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS oauth_tokens_grant_idx ON oauth_tokens (grant_id);
+-- Which boards a connected app may use: {"all": true}, or the chosen board
+-- ids plus whether boards the app creates are added to them. The code
+-- carries the choice from the consent page to the grant.
+ALTER TABLE oauth_codes ADD COLUMN IF NOT EXISTS board_scope jsonb;
+ALTER TABLE oauth_grants
+  ADD COLUMN IF NOT EXISTS board_scope jsonb NOT NULL DEFAULT '{"all": true}'::jsonb;
+-- The refresh token before the last rotation: presenting it again means it
+-- leaked, so the whole grant is revoked.
+ALTER TABLE oauth_grants ADD COLUMN IF NOT EXISTS previous_refresh_hash text;
+CREATE INDEX IF NOT EXISTS oauth_grants_previous_refresh_idx
+  ON oauth_grants (previous_refresh_hash);

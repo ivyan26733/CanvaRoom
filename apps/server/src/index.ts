@@ -120,7 +120,7 @@ import {
   type PremiumPlan,
 } from './plans.js';
 import { registerMcp } from './mcp.js';
-import { isTokenPath, registerOAuth } from './oauth.js';
+import { isTokenPath, registerOAuth, revokeAppsFor } from './oauth.js';
 import { pageIdSchema, pageNameSchema } from './schemas.js';
 import { TEMPLATES, templateObjects } from './templates.js';
 import {
@@ -320,7 +320,7 @@ app.addHook('preHandler', async (request) => {
 // ---- AI assistants (MCP) ----
 
 registerOAuth(app, { currentUser, allow, clientIp });
-registerMcp(app, allow);
+registerMcp(app, allow, clientIp);
 
 // ---- Admin console ----
 
@@ -1221,6 +1221,8 @@ app.post('/api/auth/reset', async (request, reply) => {
       400,
       'That code is wrong or has expired. Check the email or request a new code.',
     );
+  // Someone else may have had the old password: AI apps connect again.
+  await revokeAppsFor(updated.id);
   await startSession(request, reply, publicUser(updated));
   return { user: publicUser(updated) };
 });
@@ -1437,8 +1439,10 @@ app.post('/api/profile/password', async (request, reply) => {
   await store.updateAccount(user.id, {
     passwordHash: await hashPassword(body.data.newPassword),
   });
-  // Sign out everywhere else, in case the old password was compromised.
+  // Sign out everywhere else, in case the old password was compromised, and
+  // disconnect AI apps for the same reason.
   await store.deleteSessionsFor(user.id, currentSessionKey(request.raw));
+  await revokeAppsFor(user.id);
   return { ok: true };
 });
 

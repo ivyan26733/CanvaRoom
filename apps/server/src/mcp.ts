@@ -26,6 +26,7 @@ import {
   originOf,
   resourceMetadataUrl,
 } from './oauth.js';
+import { oauthStore, type BoardScope } from './oauth-store.js';
 import {
   clearOf,
   LABEL_FONT_SIZE,
@@ -230,19 +231,39 @@ const text = (value: string) => ({
   content: [{ type: 'text' as const, text: value }],
 });
 
-export type Context = { user: User; writable: boolean; origin: string };
+export type Context = {
+  user: User;
+  writable: boolean;
+  origin: string;
+  /** Which boards this connection may use. Every board when left out. */
+  boards?: BoardScope;
+  /** The connection itself, so boards it creates can join its list. */
+  grantId?: string;
+};
+
+/** Whether this connection may use a board at all (membership aside). */
+const inScope = (context: Context, boardId: string) =>
+  !context.boards || context.boards.all || context.boards.ids.includes(boardId);
 
 async function access(context: Context, boardId: string) {
-  const board = await store.getMeta(boardId);
+  const board = inScope(context, boardId)
+    ? await store.getMeta(boardId)
+    : undefined;
   const member = board?.members[context.user.id];
   if (!board || !member)
     throw new ToolError(
-      'I could not find that board, or you are not a member of it. Use list_boards to see your boards.',
+      inScope(context, boardId)
+        ? 'I could not find that board, or you are not a member of it. Use list_boards to see your boards.'
+        : 'This connection is not allowed to use that board. The person can choose which boards I may use in their CanvaRoom profile, under Connected AI apps.',
     );
   return { board, role: member.role };
 }
 
 async function editable(context: Context, boardId: string) {
+  if (!context.writable)
+    throw new ToolError(
+      'This connection is read-only, so I can read boards but not change them.',
+    );
   const found = await access(context, boardId);
   if (!canEdit(found.role, found.board))
     throw new ToolError(editBlockedReason(found.role, found.board));
@@ -441,6 +462,12 @@ export function buildServer(context: Context) {
     { instructions: INSTRUCTIONS },
   );
 
+  /** The person's boards that this connection may use. */
+  const visibleBoards = async () =>
+    (await store.listBoards(context.user.id)).filter((board) =>
+      inScope(context, board.id),
+    );
+
   /** Wraps a tool: friendly errors, plus outcome and latency metrics. */
   function tool<Shape extends z.ZodRawShape>(
     name: string,
@@ -500,9 +527,11 @@ export function buildServer(context: Context) {
       annotations: { readOnlyHint: true },
     },
     async () => {
-      const boards = await store.listBoards(context.user.id);
+      const boards = await visibleBoards();
       if (!boards.length)
-        return 'You have no boards yet. Use create_board to make one.';
+        return context.boards && !context.boards.all
+          ? 'This connection has no boards to use yet. The person can choose boards in their CanvaRoom profile, under Connected AI apps.'
+          : 'You have no boards yet. Use create_board to make one.';
       const sorted = [...boards].sort((a, b) =>
         b.updatedAt.localeCompare(a.updatedAt),
       );
@@ -533,7 +562,7 @@ export function buildServer(context: Context) {
         const lower = value.toLowerCase();
         return words.every((word) => lower.includes(word));
       };
-      const boards = (await store.listBoards(context.user.id))
+      const boards = (await visibleBoards())
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .slice(0, 40);
       const results: string[] = [];
@@ -617,10 +646,21 @@ export function buildServer(context: Context) {
     async ({ title, template }) => {
       if (context.user.guest)
         throw new ToolError('Guests cannot create boards.');
+      const scope = context.boards;
+      if (scope && !scope.all && !scope.allowCreated)
+        throw new ToolError(
+          'This connection may only use the boards the person chose, so I can’t create new ones. They can allow new boards in their CanvaRoom profile, under Connected AI apps.',
+        );
       const slot = await boardSlotFor(context.user);
       if ('message' in slot) throw new ToolError(slot.message);
       const board = newBoardMeta(context.user, title, slot.owned);
       await store.createBoard(board, templateObjects(template ?? 'blank'));
+      // A connection limited to chosen boards gets the boards it makes.
+      if (scope && !scope.all) {
+        if (context.grantId)
+          await oauthStore.addBoard(context.grantId, board.id);
+        scope.ids = [...scope.ids, board.id];
+      }
       return `Created the board "${title}" (id ${board.id}). Open it here: ${boardLink(context, board.id)}`;
     },
   );
@@ -1214,17 +1254,25 @@ export function registerMcp(
     limit: number,
     windowSeconds: number,
   ) => Promise<boolean>,
+  clientIp: (request: FastifyRequest) => string,
 ) {
   app.post('/mcp', async (request, reply) => {
+    // Every request costs a token lookup, so callers are limited by address
+    // before that, and by account after it.
+    if (!(await allow(reply, `mcp-ip:${clientIp(request)}`, 600, 60))) return;
     const grant = await bearerGrant(request);
     if (!grant) return unauthorized(request, reply);
     if (!(await allow(reply, `mcp:${grant.userId}`, 240, 60))) return;
     const account = await store.getAccount(grant.userId);
     if (!account) return unauthorized(request, reply);
+    const user = publicUser(account);
+    if (user.guest) return unauthorized(request, reply);
     const server = buildServer({
-      user: publicUser(account),
+      user,
       writable: canWrite(grant),
       origin: originOf(request),
+      boards: structuredClone(grant.boards),
+      grantId: grant.id,
     });
     // Stateless (no session id generator): a fresh server and transport
     // answer each request.
