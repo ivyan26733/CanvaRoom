@@ -2729,6 +2729,46 @@ kbd {
 .share-button {
   margin: 0 2px;
 }
+/* Connect AI stands out with the familiar AI sparkle and a bright gradient,
+   so people spot it without opening a menu. */
+.ai-button {
+  border: 0;
+  color: #fff;
+  background: linear-gradient(120deg, #7c4dff, #d9467a 55%, #ff8a3d);
+  box-shadow: 0 2px 10px #7c4dff40;
+}
+.ai-button:hover {
+  color: #fff;
+  filter: brightness(1.08);
+  box-shadow: 0 4px 14px #7c4dff59;
+}
+.ai-button .icon {
+  animation: ai-twinkle 2.4s ease-in-out infinite;
+}
+@keyframes ai-twinkle {
+  0%,
+  100% {
+    transform: scale(1) rotate(0);
+  }
+  50% {
+    transform: scale(1.18) rotate(12deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-button .icon {
+    animation: none;
+  }
+}
+.ai-callout {
+  border-color: #7c4dff4d;
+  background: linear-gradient(120deg, #7c4dff14, #ff8a3d12);
+}
+.ai-callout > .icon {
+  color: #7c4dff;
+}
+.connect-modal {
+  width: min(560px, calc(100vw - 32px));
+}
 .board-menu {
   min-width: 260px;
   /* Short screens (a phone on its side) scroll the menu, not the page. */
@@ -4027,8 +4067,15 @@ kbd {
   .call-label {
     display: none;
   }
-  .share-button span {
+  .share-button span,
+  .ai-button span,
+  .help-button span {
     display: none;
+  }
+  .ai-button,
+  .help-button {
+    width: 36px;
+    padding: 0;
   }
   .share-button {
     width: 36px;

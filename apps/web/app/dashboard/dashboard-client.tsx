@@ -10,6 +10,7 @@ import {
   type DashboardView,
 } from '../components/app-shell';
 import { AuthForm } from '../components/auth-form';
+import { ConnectAI } from '../components/connect-ai';
 import { BoardPreview } from '../components/board-preview';
 import { Icon } from '../components/icons';
 import { JoinBoardModal } from '../components/join-board';
@@ -56,6 +57,7 @@ function Boards() {
   const { user } = useAuth();
   const [boards, setBoards] = useState<BoardListItem[] | null>(null);
   const [view, setView] = useState<DashboardView>('all');
+  const [connecting, setConnecting] = useState(false);
   const [sort, setSort] = useState<Sort>('recent');
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
   const [creating, setCreating] = useState<TemplateId | null>(null);
@@ -246,6 +248,23 @@ function Boards() {
               </button>
             </div>
           )}
+          {!user.guest && (
+            <div className="guest-callout ai-callout">
+              <Icon name="sparkle" />
+              <p>
+                <strong>New: bring your AI to your boards.</strong> Connect
+                Claude or ChatGPT to summarise a board, quiz yourself on your
+                notes, or turn ideas into a mind map.
+              </p>
+              <button
+                className="button small ai-button"
+                onClick={() => setConnecting(true)}
+              >
+                <Icon name="sparkle" size={16} />
+                <span>Connect AI</span>
+              </button>
+            </div>
+          )}
           {planState(user, now)?.kind === 'free' && (
             <div className="guest-callout trial-callout">
               <Icon name="sparkle" />
@@ -384,6 +403,13 @@ function Boards() {
         />
       )}
       {joining && <JoinBoardModal onClose={() => setJoining(false)} />}
+      {connecting && (
+        <Modal className="connect-modal" onClose={() => setConnecting(false)}>
+          <p className="kicker">Connect AI</p>
+          <h2>Use Claude or ChatGPT with your boards</h2>
+          <ConnectAI />
+        </Modal>
+      )}
       {upgrade && user.guest && (
         <Modal onClose={() => setUpgrade(false)}>
           <p className="kicker">Keep your work</p>

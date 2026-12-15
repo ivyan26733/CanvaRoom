@@ -2885,6 +2885,28 @@ export default function BoardPage() {
             </button>
           </>
         )}
+        <button
+          className="button ghost small help-button"
+          title="Help and shortcuts · ?"
+          onClick={() => {
+            setHelpTab('features');
+            setHelpOpen(true);
+          }}
+        >
+          <Icon name="help" size={16} />
+          <span>Help</span>
+        </button>
+        <button
+          className="button small ai-button"
+          title="Ask Claude or ChatGPT about this board"
+          onClick={() => {
+            setHelpTab('ai');
+            setHelpOpen(true);
+          }}
+        >
+          <Icon name="sparkle" size={16} />
+          <span>Connect AI</span>
+        </button>
         {board.role === 'owner' && !isLocal && (
           <button
             className="button primary small share-button"
