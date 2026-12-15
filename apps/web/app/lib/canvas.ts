@@ -223,7 +223,11 @@ export function objectBounds(object: BoardObject): Bounds {
   if (object.kind === 'text') {
     const layout = layoutText(object.text || ' ', defaultFontSize(object));
     return {
-      x: object.x,
+      // Centred text is centred across its set width.
+      x:
+        object.align === 'center' && object.width
+          ? object.x + (object.width - Math.max(20, layout.width)) / 2
+          : object.x,
       y: object.y,
       width: Math.max(20, layout.width),
       height: layout.height,

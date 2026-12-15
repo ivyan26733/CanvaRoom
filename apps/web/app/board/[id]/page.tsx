@@ -2515,6 +2515,16 @@ export default function BoardPage() {
     editorObject && editorObject.kind === 'text'
       ? layoutText(editorObject.text || ' ', editorFont)
       : null;
+  // Centred text edits in a box centred on the text's own width.
+  const editorCentred = Boolean(
+    editorObject?.align === 'center' && editorObject.width,
+  );
+  const editorWidth = editorLayout
+    ? Math.max(80, editorLayout.width + editorFont)
+    : 0;
+  const editorShift = editorCentred
+    ? (editorObject!.width! - editorWidth) / 2
+    : 0;
   const stageCursor = panning
     ? 'grabbing'
     : spaceHeld || tool === 'hand' || readonly
@@ -2708,7 +2718,7 @@ export default function BoardPage() {
             }
             spellCheck
             style={{
-              left: (editorObject.x - view.x) * view.zoom,
+              left: (editorObject.x + editorShift - view.x) * view.zoom,
               top: (editorObject.y - view.y) * view.zoom,
               fontSize: editorFont * view.zoom,
               lineHeight: LINE_HEIGHT,
@@ -2729,9 +2739,8 @@ export default function BoardPage() {
                     background: `linear-gradient(${editorObject.fillColor ?? tint(editorObject.color, '59')}, ${editorObject.fillColor ?? tint(editorObject.color, '59')}), #fffdf6`,
                   }
                 : {
-                    width:
-                      Math.max(80, editorLayout!.width + editorFont) *
-                      view.zoom,
+                    width: editorWidth * view.zoom,
+                    ...(editorCentred ? { textAlign: 'center' as const } : {}),
                     height: editorLayout!.height * view.zoom,
                   }),
             }}

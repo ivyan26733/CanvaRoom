@@ -36,6 +36,8 @@ export type BoardObject = {
   /** Mirrored left-to-right (flipX) or top-to-bottom (flipY). */
   flipX?: boolean;
   flipY?: boolean;
+  /** Text whose lines are centred across `width`. */
+  align?: 'center';
   /** The page this object sits on. Missing or unknown pages mean the first page. */
   page?: string;
 };

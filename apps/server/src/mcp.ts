@@ -26,6 +26,15 @@ import {
   originOf,
   resourceMetadataUrl,
 } from './oauth.js';
+import {
+  clearOf,
+  LABEL_FONT_SIZE,
+  edgePoint as shapeEdge,
+  fitLabel,
+  layeredLayout,
+  textSize,
+  wrapText,
+} from './diagram.js';
 import { broadcast } from './realtime.js';
 import { objectSchema } from './schemas.js';
 import { store } from './store.js';
@@ -93,26 +102,23 @@ const SHAPE_NAMES: Record<string, string> = {
 };
 const MAX_ITEMS = 100;
 const GAP = 40;
+const CAPTION_FONT_SIZE = 16;
 
 class ToolError extends Error {}
 
 type Box = { x: number; y: number; width: number; height: number };
 const round = (value: number) => Math.round(value * 10) / 10;
 
-/** Roughly how much room text takes; the board measures it exactly. */
-function textSize(text: string, fontSize: number) {
-  const lines = text.split('\n');
-  const longest = Math.max(1, ...lines.map((line) => line.length));
-  return {
-    width: longest * fontSize * 0.55,
-    height: lines.length * fontSize * 1.3,
-  };
-}
-
 function boundsOf(object: BoardObject): Box {
   if (object.kind === 'text') {
     const size = textSize(object.text || ' ', object.fontSize ?? 28);
-    return { x: object.x, y: object.y, ...size };
+    // Centred labels are laid out across a set width.
+    return {
+      x: object.x,
+      y: object.y,
+      width: object.width ?? size.width,
+      height: size.height,
+    };
   }
   const points = object.points ?? [];
   if (points.length >= 2) {
@@ -143,21 +149,6 @@ const contains = (box: Box, point: { x: number; y: number }, pad = 0) =>
   point.x <= box.x + box.width + pad &&
   point.y >= box.y - pad &&
   point.y <= box.y + box.height + pad;
-
-/** Where the line from a box's centre toward `toward` leaves the box. */
-function edgePoint(box: Box, toward: { x: number; y: number }, gap: number) {
-  const c = centre(box);
-  const dx = toward.x - c.x;
-  const dy = toward.y - c.y;
-  if (!dx && !dy) return c;
-  const scale = Math.min(
-    dx ? box.width / 2 / Math.abs(dx) : Infinity,
-    dy ? box.height / 2 / Math.abs(dy) : Infinity,
-  );
-  const length = Math.hypot(dx, dy);
-  const out = scale + gap / length;
-  return { x: c.x + dx * out, y: c.y + dy * out };
-}
 
 /** The union of boxes, or undefined for none. */
 function unionOf(boxes: Box[]) {
@@ -239,7 +230,7 @@ const text = (value: string) => ({
   content: [{ type: 'text' as const, text: value }],
 });
 
-type Context = { user: User; writable: boolean; origin: string };
+export type Context = { user: User; writable: boolean; origin: string };
 
 async function access(context: Context, boardId: string) {
   const board = await store.getMeta(boardId);
@@ -438,11 +429,13 @@ const INSTRUCTIONS = `CanvaRoom is an online whiteboard used by students and tea
 
 - Start with list_boards or search_boards to find a board id, then get_board to see what is on it.
 - Board coordinates are pixels: x grows to the right, y grows downward. A sticky note is 200×200 by default; leave about 40px between items.
-- When you add several items without x/y, they are placed in a neat grid below the existing content. For diagrams (mind maps, flowcharts, timelines), give x/y yourself and lay items out clearly, then connect them with arrows in add_shapes using "from"/"to".
+- When you add several items without x/y, they are placed in a neat grid below the existing content.
+- For diagrams (flowcharts, processes, mind maps, timelines), send all the shapes and their arrows in ONE add_shapes call: give each shape a short label and a ref, join them with arrows using "from"/"to", and leave out x/y. CanvaRoom sizes each shape to its text and lays the diagram out neatly so nothing overlaps. Use layout "flow-right" for timelines. Put decision questions in diamonds and label their arrows ("Yes"/"No").
+- Keep shape labels to a few words; put longer explanations in sticky notes or text beside the diagram.
 - Give items a "ref" so arrows can point at them by that name.
 - Everyone on the board sees your changes live. Tell the person what you added and share the board link.`;
 
-function buildServer(context: Context) {
+export function buildServer(context: Context) {
   const server = new McpServer(
     { name: 'canvaroom', title: 'CanvaRoom', version: '1.0.0' },
     { instructions: INSTRUCTIONS },
@@ -781,7 +774,9 @@ function buildServer(context: Context) {
                 .string()
                 .max(500)
                 .optional()
-                .describe('Text written inside a shape.'),
+                .describe(
+                  'Shape: text written inside it; keep it short (a few words). The shape grows to fit and the text wraps. Arrow: a small caption beside it, such as "Yes" or "No".',
+                ),
               x: coordinate
                 .optional()
                 .describe('Shape: left edge in board pixels.'),
@@ -807,7 +802,7 @@ function buildServer(context: Context) {
                 .enum(['none', 'light', 'solid'])
                 .optional()
                 .describe(
-                  'Shape fill: light hatching (default), none, or solid colour.',
+                  'Shape fill: none (default for shapes with a label), light hatching (default for empty shapes), or solid colour.',
                 ),
               from: z
                 .string()
@@ -832,45 +827,100 @@ function buildServer(context: Context) {
           )
           .min(1)
           .max(MAX_ITEMS),
+        layout: z
+          .enum(['auto', 'flow-down', 'flow-right', 'manual'])
+          .optional()
+          .describe(
+            'auto (default): shapes joined by arrows in this call are arranged as a tidy flowchart, top to bottom, below what is already on the page, and any x/y you gave them is ignored; other shapes keep their x/y or go in a grid. flow-down / flow-right: always arrange as a flowchart in that direction. manual: use your x/y exactly (shapes are still nudged down if they would overlap).',
+          ),
       },
     },
-    async ({ board_id, page, shapes }) => {
+    async ({ board_id, page, shapes, layout = 'auto' }) => {
       const { board } = await editable(context, board_id);
       const target = findPage(board, page);
       const objects = await store.getObjects(board_id);
       const existing = objects.filter(
         (object) => pageOf(object, board.pages) === target.id,
       );
-      const boxes = shapes.filter(
-        (shape) => shape.kind !== 'arrow' && shape.kind !== 'line',
+      const isLink = (shape: (typeof shapes)[number]) =>
+        shape.kind === 'arrow' || shape.kind === 'line';
+      const boxes = shapes.filter((shape) => !isLink(shape));
+      // Each shape sized to hold its label, the label wrapped to fit.
+      const fitted = boxes.map((shape) =>
+        shape.label?.trim()
+          ? fitLabel(shape.kind, shape.label, shape)
+          : {
+              text: '',
+              width: shape.width ?? 200,
+              height: shape.height ?? 120,
+              label: undefined,
+            },
       );
-      const spots = placeInGrid(
-        existing,
-        boxes.map((shape) => ({
-          width: shape.width ?? 200,
-          height: shape.height ?? 120,
-        })),
+      // Arrows between shapes of this call decide the flowchart's layers.
+      const indexOf = new Map(
+        boxes.flatMap((shape, index) =>
+          shape.ref ? [[shape.ref, index]] : [],
+        ),
       );
+      const edges = shapes.flatMap((shape): [number, number][] => {
+        if (!isLink(shape) || !shape.from || !shape.to) return [];
+        const [from, to] = [indexOf.get(shape.from), indexOf.get(shape.to)];
+        return from === undefined || to === undefined ? [] : [[from, to]];
+      });
+      const flow =
+        layout === 'flow-down' || layout === 'flow-right'
+          ? layout
+          : layout === 'auto' && edges.length
+            ? 'flow-down'
+            : null;
+      const content = unionOf(existing.map(boundsOf));
+      const below = content
+        ? { x: content.x, y: content.y + content.height + GAP * 3 }
+        : { x: 0, y: 0 };
+      const taken = existing.map(boundsOf);
+      let places: { x: number; y: number }[];
+      if (flow) {
+        const relative = layeredLayout(
+          fitted,
+          edges,
+          flow === 'flow-down' ? 'down' : 'right',
+        );
+        places = relative.map((point) => ({
+          x: round(below.x + point.x),
+          y: round(below.y + point.y),
+        }));
+      } else {
+        const grid = placeInGrid(existing, fitted);
+        places = fitted.map((size, index) => {
+          const shape = boxes[index]!;
+          const wanted = {
+            x: shape.x ?? grid[index]!.x,
+            y: shape.y ?? grid[index]!.y,
+            ...size,
+          };
+          const box = clearOf(wanted, taken, GAP / 2);
+          taken.push(box);
+          return { x: round(box.x), y: round(box.y) };
+        });
+      }
+
       const refs = new Map<string, BoardObject>();
       const made: BoardObject[] = [];
-      let spot = 0;
       // Shapes first, so arrows in the same call can point at them.
-      for (const shape of shapes) {
-        if (shape.kind === 'arrow' || shape.kind === 'line') continue;
-        const width = shape.width ?? 200;
-        const height = shape.height ?? 120;
-        const place = spots[spot++]!;
+      boxes.forEach((shape, index) => {
+        const { width, height, text, label } = fitted[index]!;
         const color = inkColor(shape.color);
         const object: BoardObject = {
           id: idFor(shape.ref),
-          kind: shape.kind,
-          x: shape.x ?? place.x,
-          y: shape.y ?? place.y,
+          kind: shape.kind as BoardObject['kind'],
+          ...places[index]!,
           width,
           height,
           color,
           strokeWidth: 2,
-          ...(shape.fill === 'none'
+          // Labelled shapes default to no fill, so their text reads clearly;
+          // empty ones keep the light hatching.
+          ...((shape.fill ?? (label ? 'none' : 'light')) === 'none'
             ? { fillColor: '#ffffff00' }
             : shape.fill === 'solid'
               ? { fillColor: color }
@@ -879,24 +929,101 @@ function buildServer(context: Context) {
         };
         made.push(object);
         if (shape.ref) refs.set(shape.ref, object);
-        if (shape.label?.trim()) {
-          const fontSize = Math.max(14, Math.min(24, height / 4));
-          const size = textSize(shape.label, fontSize);
+        if (label)
           made.push({
             id: randomUUID(),
             kind: 'text',
-            x: round(object.x + (width - size.width) / 2),
-            y: round(object.y + (height - size.height) / 2),
-            text: shape.label,
+            x: round(object.x + label.x),
+            y: round(object.y + label.y),
+            width: round(label.width),
+            align: 'center',
+            text,
             color: shape.fill === 'solid' ? '#ffffff' : '#1b1b1b',
             strokeWidth: 2,
-            fontSize,
+            fontSize: LABEL_FONT_SIZE,
             page: target.id,
           });
-        }
-      }
+      });
+      // Arrows that run back against the flow (a "try again" loop) go round
+      // the outside of the diagram instead of cutting across it.
+      const diagram = unionOf(
+        made.filter((object) => object.kind !== 'text').map(boundsOf),
+      );
+      let loops = 0;
       for (const shape of shapes) {
-        if (shape.kind !== 'arrow' && shape.kind !== 'line') continue;
+        if (!isLink(shape)) continue;
+        const from = flow && shape.from ? refs.get(shape.from) : undefined;
+        const to = flow && shape.to ? refs.get(shape.to) : undefined;
+        if (from && to && diagram) {
+          const [a, b] = [boundsOf(from), boundsOf(to)];
+          const down = flow === 'flow-down';
+          const backward = down
+            ? centre(b).y <= centre(a).y + 1
+            : centre(b).x <= centre(a).x + 1;
+          if (backward) {
+            const lane =
+              (down ? diagram.x + diagram.width : diagram.y + diagram.height) +
+              GAP +
+              loops++ * 28;
+            // Out of the side facing the lane, along it, and back in.
+            const start = down
+              ? { x: a.x + a.width + 8, y: centre(a).y }
+              : { x: centre(a).x, y: a.y + a.height + 8 };
+            const end = down
+              ? { x: b.x + b.width + 8, y: centre(b).y }
+              : { x: centre(b).x, y: b.y + b.height + 8 };
+            const turn1 = down
+              ? { x: lane, y: start.y }
+              : { x: start.x, y: lane };
+            const turn2 = down ? { x: lane, y: end.y } : { x: end.x, y: lane };
+            const segment = (
+              kind: 'line' | 'arrow',
+              p: { x: number; y: number },
+              q: { x: number; y: number },
+              id: string = randomUUID(),
+            ): BoardObject => ({
+              id,
+              kind,
+              x: round(p.x),
+              y: round(p.y),
+              points: [0, 0, round(q.x - p.x), round(q.y - p.y)],
+              color: inkColor(shape.color),
+              strokeWidth: 2,
+              page: target.id,
+            });
+            made.push(
+              segment('line', start, turn1),
+              segment('line', turn1, turn2),
+              segment(
+                shape.kind === 'arrow' ? 'arrow' : 'line',
+                turn2,
+                end,
+                idFor(shape.ref),
+              ),
+            );
+            if (shape.label?.trim()) {
+              const text = wrapText(shape.label, CAPTION_FONT_SIZE, 140);
+              const size = textSize(text, CAPTION_FONT_SIZE);
+              const middle = {
+                x: (turn1.x + turn2.x) / 2,
+                y: (turn1.y + turn2.y) / 2,
+              };
+              made.push({
+                id: randomUUID(),
+                kind: 'text',
+                x: round(down ? middle.x + 10 : middle.x - size.width / 2),
+                y: round(down ? middle.y - size.height / 2 : middle.y + 8),
+                width: round(size.width),
+                text,
+                color: '#8a877f',
+                strokeWidth: 2,
+                fontSize: CAPTION_FONT_SIZE,
+                page: target.id,
+              });
+            }
+            continue;
+          }
+        }
         let start: { x: number; y: number };
         let end: { x: number; y: number };
         if (shape.from && shape.to) {
@@ -907,8 +1034,8 @@ function buildServer(context: Context) {
               `I couldn't find "${!from ? shape.from : shape.to}" on that page. Use an id from get_board or a ref you gave a shape.`,
             );
           const [a, b] = [boundsOf(from), boundsOf(to)];
-          start = edgePoint(a, centre(b), 8);
-          end = edgePoint(b, centre(a), 8);
+          start = shapeEdge(from.kind, a, centre(b), 8);
+          end = shapeEdge(to.kind, b, centre(a), 8);
         } else if (
           shape.x1 !== undefined &&
           shape.y1 !== undefined &&
@@ -923,7 +1050,7 @@ function buildServer(context: Context) {
           );
         const object: BoardObject = {
           id: idFor(shape.ref),
-          kind: shape.kind,
+          kind: shape.kind as BoardObject['kind'],
           x: round(start.x),
           y: round(start.y),
           points: [0, 0, round(end.x - start.x), round(end.y - start.y)],
@@ -933,6 +1060,35 @@ function buildServer(context: Context) {
         };
         made.push(object);
         if (shape.ref) refs.set(shape.ref, object);
+        if (shape.label?.trim()) {
+          // A caption beside the arrow's middle, off to one side of it.
+          const text = wrapText(shape.label, CAPTION_FONT_SIZE, 140);
+          const size = textSize(text, CAPTION_FONT_SIZE);
+          const [dx, dy] = [end.x - start.x, end.y - start.y];
+          const length = Math.hypot(dx, dy) || 1;
+          const normal = { x: -dy / length, y: dx / length };
+          const away =
+            10 +
+            (Math.abs(normal.x) * size.width) / 2 +
+            (Math.abs(normal.y) * size.height) / 2;
+          const mid = {
+            x: (start.x + end.x) / 2 + normal.x * away,
+            y: (start.y + end.y) / 2 + normal.y * away,
+          };
+          made.push({
+            id: randomUUID(),
+            kind: 'text',
+            x: round(mid.x - size.width / 2),
+            y: round(mid.y - size.height / 2),
+            width: round(size.width),
+            align: 'center',
+            text,
+            color: '#8a877f',
+            strokeWidth: 2,
+            fontSize: CAPTION_FONT_SIZE,
+            page: target.id,
+          });
+        }
       }
       await apply(board_id, made.map(create));
       return `Added ${shapes.length} shapes and arrows to "${board.title}" (page ${target.name}). Ids: ${made.map((item) => item.id).join(', ')}. ${boardLink(context, board_id)}`;

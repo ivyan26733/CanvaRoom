@@ -45,6 +45,8 @@ const fieldShape = {
   // Mirrored across its vertical (flipX) or horizontal (flipY) centre line.
   flipX: z.boolean().optional(),
   flipY: z.boolean().optional(),
+  // Text whose lines are centred across its width.
+  align: z.enum(['center']).optional(),
   page: z.string().min(1).max(40).optional(),
 };
 

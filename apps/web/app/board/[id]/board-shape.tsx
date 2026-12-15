@@ -265,9 +265,19 @@ function Shape({ item }: { item: BoardObject }) {
       );
     case 'text': {
       const fontSize = defaultFontSize(item);
+      const centred = item.align === 'center' && Boolean(item.width);
       return (
-        <text fill={stroke} fontSize={fontSize} fontFamily={FONT_FAMILY}>
-          {textLines(layoutText(item.text ?? '', fontSize).lines, fontSize, 0)}
+        <text
+          fill={stroke}
+          fontSize={fontSize}
+          fontFamily={FONT_FAMILY}
+          {...(centred ? { textAnchor: 'middle' } : {})}
+        >
+          {textLines(
+            layoutText(item.text ?? '', fontSize).lines,
+            fontSize,
+            centred ? width / 2 : 0,
+          )}
         </text>
       );
     }
