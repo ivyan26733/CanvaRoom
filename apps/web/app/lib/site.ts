@@ -11,7 +11,7 @@ export const SITE = {
   url: productionHost.replace(/\/$/, ''),
   title: 'CanvaRoom — Online Collaborative Whiteboard with Voice & Chat',
   description:
-    'An online whiteboard for teams, classes, and study groups. Start free, draw together in real time with no lag, talk over built-in voice, chat, add pages, and start from templates.',
+    'An online whiteboard for classes, study groups and teams that works with Claude and ChatGPT. Start free, draw together in real time with no lag, talk over built-in voice, chat, add pages, and let your AI assistant read and build your boards.',
   keywords: [
     'online whiteboard',
     'collaborative whiteboard',
@@ -26,6 +26,10 @@ export const SITE = {
     'brainstorming board',
     'real-time whiteboard',
     'whiteboard with voice chat',
+    'ai whiteboard',
+    'whiteboard for claude',
+    'chatgpt whiteboard',
+    'mcp whiteboard',
   ],
 };
 
@@ -69,6 +73,10 @@ export const HOME_FAQ: Faq[] = [
   {
     q: 'Can I try it without signing up?',
     a: 'Open a scratch board from the home page. It lives only in your browser tab; create an account when you want to save and share it.',
+  },
+  {
+    q: 'Does CanvaRoom work with Claude or ChatGPT?',
+    a: 'Yes. Connect CanvaRoom to Claude, ChatGPT, Cursor or any app that supports MCP, and your assistant can read your boards, answer questions about them, and add sticky notes, mind maps and diagrams. You choose read-only or read-and-edit, and can disconnect any time. Connecting is free on every plan.',
   },
   {
     q: 'Can I export my board?',
@@ -235,6 +243,60 @@ export const USE_CASES: UseCase[] = [
       {
         q: 'Can I save my notes as a PDF?',
         a: 'Yes. Export any page as a PDF, PNG, or SVG.',
+      },
+    ],
+  },
+  {
+    slug: 'ai-whiteboard',
+    label: 'AI whiteboard (Claude & ChatGPT)',
+    title:
+      'AI Whiteboard for Students and Teachers — Works with Claude and ChatGPT',
+    description:
+      'Connect CanvaRoom to Claude, ChatGPT or Cursor. Your AI assistant reads your boards, answers questions about your notes, makes quizzes, and draws mind maps and flowcharts right on the board.',
+    kicker: 'Works with Claude, ChatGPT and other AI apps',
+    heading:
+      'Ask your AI about your whiteboard — and let it help you build it.',
+    intro:
+      'CanvaRoom connects to Claude, ChatGPT and other AI assistants through MCP, the open standard they use for apps. Connect once with a link, sign in, and your assistant can read your boards and add notes, shapes and diagrams that everyone on the board sees appear live.',
+    sections: [
+      {
+        title: 'For students: revise faster',
+        body: 'Ask “Summarise my Biology board”, “Make a 10-question quiz from my sticky notes”, or “Which topics have I not covered yet?”. Your assistant reads exactly what is on your board.',
+      },
+      {
+        title: 'For teachers: prepare in minutes',
+        body: 'Ask for a mind map of the next chapter, a flowchart of a process, or a sticky note per learning objective, then teach from it live with your class.',
+      },
+      {
+        title: 'Diagrams drawn for you',
+        body: 'The assistant can add sticky notes, text, shapes and arrows that connect them, so mind maps, timelines and flowcharts appear on the board, ready to edit by hand.',
+      },
+      {
+        title: 'You stay in control',
+        body: 'Choose read-only or read-and-edit when you connect. The assistant only sees boards you are a member of, never your password or payments, and you can disconnect from your profile at any time.',
+      },
+    ],
+    steps: [
+      'Open a board, then choose “Connect Claude or ChatGPT” in the ⋯ menu and copy your link.',
+      'In Claude, go to Settings → Connectors → Add custom connector and paste it (ChatGPT, Claude Code and Cursor have their own steps in the same panel).',
+      'Sign in to CanvaRoom, press Allow, and start asking about your boards.',
+    ],
+    faq: [
+      {
+        q: 'Which AI apps can connect?',
+        a: 'Claude (web, desktop and Claude Code), ChatGPT where custom connectors are available to you, Cursor, and other apps that support MCP remote servers with sign-in.',
+      },
+      {
+        q: 'Does it cost extra?',
+        a: 'No. Connecting an AI app is free on every CanvaRoom plan. Your AI app’s own plan applies on its side.',
+      },
+      {
+        q: 'Can the AI change my board without asking?',
+        a: 'Only if you chose “Read and edit”. Choose “Read only” and it can look but never change anything. Everything it adds can be undone like any other edit.',
+      },
+      {
+        q: 'Can it see my classmates’ boards?',
+        a: 'No. It only sees boards that you are a member of, the same ones you see on your dashboard.',
       },
     ],
   },

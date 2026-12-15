@@ -20,6 +20,24 @@
       }
     },
     {
+      "source": "/mcp",
+      "destination": {
+        "service": "server"
+      }
+    },
+    {
+      "source": "/oauth/(.*)",
+      "destination": {
+        "service": "server"
+      }
+    },
+    {
+      "source": "/.well-known/oauth-(.*)",
+      "destination": {
+        "service": "server"
+      }
+    },
+    {
       "source": "/(.*)",
       "destination": {
         "service": "web"

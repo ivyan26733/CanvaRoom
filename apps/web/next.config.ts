@@ -64,6 +64,13 @@ const nextConfig: NextConfig = {
               source: '/api/:path*',
               destination: `${process.env.API_PROXY_URL ?? 'http://127.0.0.1:4000'}/api/:path*`,
             },
+            // AI apps connect over MCP and OAuth on the site's own address.
+            ...['/mcp', '/oauth/:path*', '/.well-known/:path*'].map(
+              (source) => ({
+                source,
+                destination: `${process.env.API_PROXY_URL ?? 'http://127.0.0.1:4000'}${source}`,
+              }),
+            ),
           ];
         },
       }),

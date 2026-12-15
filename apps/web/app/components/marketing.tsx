@@ -153,11 +153,54 @@ export function MarketingFooter() {
   );
 }
 
+/** Connecting AI assistants, told through what students and teachers ask. */
+function AiSection() {
+  return (
+    <section className="mk-section" id="ai" aria-labelledby="ai-heading">
+      <p className="st-eyebrow">New · works with Claude and ChatGPT</p>
+      <h2 id="ai-heading">Ask your AI about your whiteboard.</h2>
+      <p className="mk-lede">
+        Connect CanvaRoom to Claude, ChatGPT or Cursor in three steps. Your
+        assistant reads your boards and adds notes, mind maps and diagrams that
+        everyone on the board sees appear live.
+      </p>
+      <div className="mk-grid mk-grid-2">
+        <div className="mk-card">
+          <h3>For students</h3>
+          <p>
+            “Summarise my Biology revision board.” “Make a 10-question quiz from
+            my sticky notes.” “Turn these notes into a mind map.”
+          </p>
+        </div>
+        <div className="mk-card">
+          <h3>For teachers</h3>
+          <p>
+            “Draw a flowchart of photosynthesis on a new board.” “Add a sticky
+            note for each learning objective.” “What did the class add to our
+            brainstorm?”
+          </p>
+        </div>
+      </div>
+      {/*
+        Testimonials: add real quotes here once students or teachers have
+        agreed to be quoted (name, role, and school only with permission).
+        Don't add made-up quotes, users, logos or numbers.
+      */}
+      <p className="mk-more">
+        <Link href="/ai-whiteboard">
+          How to connect Claude or ChatGPT <span aria-hidden="true">→</span>
+        </Link>
+      </p>
+    </section>
+  );
+}
+
 /** Crawlable detail below the sign-in screen on the home page. */
 export function HomeContent({ currency }: { currency: Currency }) {
   return (
     <div className="mk mk-home">
       <Story />
+      <AiSection />
       <Pricing currency={currency} />
 
       <section

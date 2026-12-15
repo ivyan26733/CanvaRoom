@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { AppShell } from '../components/app-shell';
+import { ConnectedApps } from '../components/connected-apps';
 import { Icon } from '../components/icons';
 import { Avatar } from '../components/user-menu';
 import { api, send, type User } from '../lib/api';
@@ -246,6 +247,8 @@ export default function ProfilePage() {
                 </p>
               )}
             </section>
+
+            {!current.guest && <ConnectedApps />}
 
             <section className="settings-card danger-zone">
               <div className="settings-head">

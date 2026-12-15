@@ -67,7 +67,12 @@ export function CanvasGuide({
       title: 'Export',
       body: isLocal ? 'PNG, SVG, PDF in ⋯' : 'PNG, SVG, PDF and versions in ⋯',
     },
-    { icon: 'keyboard', title: 'Shortcuts', body: 'Press ? for the full list' },
+    {
+      icon: 'sparkle',
+      title: 'Claude & ChatGPT',
+      body: 'Ask AI about your board · ⋯ menu',
+    },
+    { icon: 'help', title: 'Help', body: 'Press ? for how-tos and shortcuts' },
   ];
 
   return (

@@ -74,6 +74,7 @@ import { DASHBOARD } from '../../lib/next-url';
 import { BoardShape, PencilFilter } from './board-shape';
 import { CallControls } from './call-controls';
 import { CanvasGuide } from './canvas-guide';
+import { HelpPanel, type HelpTab } from './help-panel';
 import { ChatPanel } from './chat-panel';
 import { FollowChip, useFollow } from './follow';
 import { InviteQr } from './invite-qr';
@@ -343,6 +344,7 @@ export default function BoardPage() {
   const [membersOpen, setMembersOpen] = useState(false);
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [helpTab, setHelpTab] = useState<HelpTab>('features');
   // The empty-page guide fades for good once this person starts drawing.
   const [guideDismissed, setGuideDismissed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -2132,7 +2134,10 @@ export default function BoardPage() {
       }
       const next = TOOL_KEYS[key];
       if (next) chooseTool(next);
-      else if (key === '?') setHelpOpen(true);
+      else if (key === '?') {
+        setHelpTab('features');
+        setHelpOpen(true);
+      }
     }
   });
 
@@ -3010,11 +3015,24 @@ export default function BoardPage() {
                 role="menuitem"
                 onClick={() => {
                   setMenuOpen(false);
+                  setHelpTab('ai');
                   setHelpOpen(true);
                 }}
               >
-                <Icon name="keyboard" />
-                <span>Keyboard shortcuts</span>
+                <Icon name="sparkle" />
+                <span>Connect Claude or ChatGPT</span>
+              </button>
+              <button
+                className="menu-row"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setHelpTab('features');
+                  setHelpOpen(true);
+                }}
+              >
+                <Icon name="help" />
+                <span>Help &amp; shortcuts</span>
                 <span className="menu-row-hint">?</span>
               </button>
               <ThemeToggle withLabel />
@@ -3381,6 +3399,18 @@ export default function BoardPage() {
           }}
         >
           <Icon name="fit" />
+        </button>
+        <span className="island-sep" />
+        <button
+          className="icon-button"
+          aria-label="Help"
+          title="Help, shortcuts and AI · ?"
+          onClick={() => {
+            setHelpTab('features');
+            setHelpOpen(true);
+          }}
+        >
+          <Icon name="help" />
         </button>
       </div>
 
@@ -3839,46 +3869,11 @@ export default function BoardPage() {
       )}
 
       {helpOpen && (
-        <Modal onClose={() => setHelpOpen(false)} className="help-modal">
-          <p className="kicker">Keyboard</p>
-          <h2>Shortcuts</h2>
-          <dl className="shortcut-list">
-            {TOOLS.filter((item) => item.key).map((item) => (
-              <div key={item.tool}>
-                <dt>{item.label}</dt>
-                <dd>
-                  <kbd>{item.key}</kbd>
-                </dd>
-              </div>
-            ))}
-            {[
-              ['Shapes menu (triangles, star, more)', 'S'],
-              ['Library of formulas and diagrams', 'B'],
-              ['Pan the canvas', 'Space + drag · scroll'],
-              ['Zoom', 'Ctrl/⌘ + scroll · pinch'],
-              ['Zoom in / out', 'Ctrl/⌘ + / −'],
-              ['Reset zoom', 'Ctrl/⌘ 0'],
-              ['Zoom to fit', 'Shift 1'],
-              ['Zoom to selection', 'Shift 2'],
-              ['Next / previous page', 'Page Down / Page Up'],
-              ['Undo / redo', 'Ctrl/⌘ Z · Ctrl/⌘ Shift Z'],
-              ['Copy / paste / duplicate', 'Ctrl/⌘ C · V · D'],
-              ['Delete selection', 'Delete'],
-              ['Nudge selection', 'Arrows (Shift ×10)'],
-              ['Flip horizontal / vertical', 'Shift H · Shift V'],
-              ['Bigger / smaller text while typing', 'Ctrl/⌘ Shift > · <'],
-              ['Mute in a call', 'M'],
-              ['Finish text', 'Esc · Ctrl/⌘ Enter'],
-            ].map(([label, keys]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd>
-                  <kbd>{keys}</kbd>
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </Modal>
+        <HelpPanel
+          tools={TOOLS}
+          initialTab={helpTab}
+          onClose={() => setHelpOpen(false)}
+        />
       )}
     </main>
   );

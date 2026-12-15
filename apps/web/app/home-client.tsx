@@ -58,6 +58,10 @@ function Landing({ hasSession }: { hasSession: boolean }) {
               <strong>Room to grow.</strong> Add pages, zoom from overview to
               detail, start from templates.
             </li>
+            <li>
+              <strong>Works with Claude and ChatGPT.</strong> Ask your AI about
+              your notes, or let it draw a mind map for you.
+            </li>
           </ul>
         </div>
       </section>
