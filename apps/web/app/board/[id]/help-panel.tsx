@@ -34,6 +34,12 @@ const FEATURES: Feature[] = [
     tags: 'draw write handwriting stylus ink pencil',
   },
   {
+    icon: 'pen',
+    title: 'Write on an iPad or tablet with a stylus',
+    body: 'As soon as you use an Apple Pencil or other stylus, pen mode turns on: only the pen draws, so your hand can rest on the screen. One finger moves the board and two fingers zoom. To draw with a finger again, turn off “Pen mode” in the zoom menu (click the zoom percentage, bottom left).',
+    tags: 'palm rejection ipad apple pencil stylus tablet finger touch hand resting',
+  },
+  {
     icon: 'marker',
     title: 'Highlight with the marker',
     body: 'A wide, see-through marker for highlighting work without hiding it.',

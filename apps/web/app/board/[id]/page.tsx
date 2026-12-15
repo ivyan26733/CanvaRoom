@@ -187,6 +187,9 @@ const COLORS = [
 ];
 const STICKY_COLORS = ['#ffe45c', '#ffb4a2', '#9be7c4', '#a5c8ff', '#d7b8ff'];
 const STROKES = [2, 4, 8, 14];
+const PEN_MODE_KEY = 'canvasroom.penMode';
+/** A touch wider or taller than this (CSS px) is a resting palm. */
+const PALM_SIZE = 40;
 const PEER_COLORS = [
   '#ff4f1f',
   '#2d5bff',
@@ -379,7 +382,31 @@ export default function BoardPage() {
     enabled: !isLocal,
   });
   const gesture = useRef<Gesture | null>(null);
-  const pointers = useRef(new Map<number, Point>());
+  const pointers = useRef(new Map<number, Point & { type: string }>());
+  /**
+   * Palm rejection. Once a stylus is seen the board is in pen mode: only the
+   * pen draws, one finger pans and two pinch. Touches that are palms (a big
+   * contact, or any touch while the pen is down) are ignored until they lift.
+   */
+  const [penMode, setPenModeState] = useState(false);
+  const penModeRef = useRef(false);
+  const penDown = useRef<number | null>(null);
+  const ignored = useRef(new Set<number>());
+  const setPenMode = useCallback((on: boolean, remember = true) => {
+    penModeRef.current = on;
+    setPenModeState(on);
+    if (remember)
+      try {
+        localStorage.setItem(PEN_MODE_KEY, on ? 'on' : 'off');
+      } catch {}
+  }, []);
+  const [touchDevice, setTouchDevice] = useState(false);
+  useEffect(() => {
+    setTouchDevice(navigator.maxTouchPoints > 0);
+    try {
+      if (localStorage.getItem(PEN_MODE_KEY) === 'on') setPenMode(true, false);
+    } catch {}
+  }, [setPenMode]);
   const history = useRef<Change[][]>([]);
   const redoStack = useRef<Change[][]>([]);
   const clipboard = useRef<BoardObject[]>([]);
@@ -1402,15 +1429,52 @@ export default function BoardPage() {
     if (document.activeElement instanceof HTMLElement)
       document.activeElement.blur();
     const stage = event.currentTarget;
+    const touch = event.pointerType === 'touch';
+    if (event.pointerType === 'pen') {
+      // A stylus switches on pen mode, unless this device turned it off.
+      if (!penModeRef.current) {
+        let off = false;
+        try {
+          off = localStorage.getItem(PEN_MODE_KEY) === 'off';
+        } catch {}
+        if (!off) setPenMode(true);
+      }
+      // The pen wins over fingers already down (often a palm landing
+      // first): drop their gesture without leaving a mark.
+      const fingers = [...pointers.current].filter(
+        ([, pointer]) => pointer.type === 'touch',
+      );
+      if (fingers.length) {
+        cancelGesture();
+        for (const [id] of fingers) {
+          pointers.current.delete(id);
+          ignored.current.add(id);
+        }
+      }
+      penDown.current = event.pointerId;
+    }
+    if (
+      touch &&
+      (event.width > PALM_SIZE ||
+        event.height > PALM_SIZE ||
+        (penModeRef.current && penDown.current !== null))
+    ) {
+      ignored.current.add(event.pointerId);
+      return;
+    }
     pointers.current.set(event.pointerId, {
       x: event.clientX,
       y: event.clientY,
+      type: event.pointerType,
     });
 
     if (event.pointerType === 'touch' && pointers.current.size === 2) {
       cancelGesture();
       markManualView();
-      const [a, b] = [...pointers.current.values()] as [Point, Point];
+      const [a, b] = [...pointers.current.values()] as Point[] as [
+        Point,
+        Point,
+      ];
       gesture.current = {
         kind: 'pinch',
         distance: Math.hypot(a.x - b.x, a.y - b.y),
@@ -1436,6 +1500,8 @@ export default function BoardPage() {
       };
       setPanning(true);
     };
+    // In pen mode a finger only moves the board.
+    if (touch && penModeRef.current) return pan();
     if (event.button === 1 || spaceHeld || tool === 'hand' || readonly) {
       if (readonly && oid && tool === 'select') setSelected([oid]);
       return pan();
@@ -1558,10 +1624,12 @@ export default function BoardPage() {
   }
 
   function onPointerMove(event: React.PointerEvent<SVGSVGElement>) {
+    if (ignored.current.has(event.pointerId)) return;
     if (pointers.current.has(event.pointerId))
       pointers.current.set(event.pointerId, {
         x: event.clientX,
         y: event.clientY,
+        type: event.pointerType,
       });
     const current = gesture.current;
     const point = toWorld(event.clientX, event.clientY);
@@ -1592,7 +1660,7 @@ export default function BoardPage() {
       case 'pinch': {
         const values = [...pointers.current.values()];
         if (values.length < 2) return;
-        const [a, b] = values as [Point, Point];
+        const [a, b] = values as Point[] as [Point, Point];
         const rect = stageRef.current!.getBoundingClientRect();
         const { origin } = current;
         const zoom = clampZoom(
@@ -1727,8 +1795,15 @@ export default function BoardPage() {
     }
   }
 
+  /** Forgets a pointer; true when it was a rejected palm to be ignored. */
+  function releasePointer(pointerId: number) {
+    if (penDown.current === pointerId) penDown.current = null;
+    if (ignored.current.delete(pointerId)) return true;
+    return !pointers.current.delete(pointerId);
+  }
+
   function onPointerUp(event: React.PointerEvent<SVGSVGElement>) {
-    pointers.current.delete(event.pointerId);
+    if (releasePointer(event.pointerId)) return;
     const current = gesture.current;
     if (!current) return;
     if (current.kind === 'pinch') {
@@ -2570,7 +2645,8 @@ export default function BoardPage() {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={(event) => {
-            pointers.current.delete(event.pointerId);
+            // A palm the board ignored must not cancel the pen's stroke.
+            if (releasePointer(event.pointerId)) return;
             cancelGesture();
           }}
           onPointerLeave={() => clientRef.current?.liveCursor(null)}
@@ -3475,6 +3551,20 @@ export default function BoardPage() {
                   onChange={(event) => setInkFollowsZoom(event.target.checked)}
                 />
               </label>
+              {(penMode || touchDevice) && (
+                <label
+                  className="menu-row toggle-row"
+                  title="On: only a stylus draws, fingers move and zoom the board, and a resting palm is ignored. Off: fingers draw too."
+                >
+                  <Icon name="pen" />
+                  <span>Pen mode (palm rejection)</span>
+                  <input
+                    type="checkbox"
+                    checked={penMode}
+                    onChange={(event) => setPenMode(event.target.checked)}
+                  />
+                </label>
+              )}
               <label className="menu-row toggle-row">
                 <Icon name="map" />
                 <span>Always show minimap</span>
