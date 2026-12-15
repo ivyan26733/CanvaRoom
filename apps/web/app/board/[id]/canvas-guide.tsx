@@ -70,7 +70,7 @@ export function CanvasGuide({
     {
       icon: 'sparkle',
       title: 'Claude & ChatGPT',
-      body: 'Ask AI about your board · ⋯ menu',
+      body: 'Connect AI button, top right',
     },
     { icon: 'help', title: 'Help', body: 'Press ? for how-tos and shortcuts' },
   ];

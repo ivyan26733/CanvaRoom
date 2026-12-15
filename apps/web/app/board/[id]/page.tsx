@@ -344,13 +344,18 @@ export default function BoardPage() {
   const [membersOpen, setMembersOpen] = useState(false);
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
   const [helpTab, setHelpTab] = useState<HelpTab>('features');
   // The empty-page guide fades for good once this person starts drawing.
   const [guideDismissed, setGuideDismissed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [pagesOpen, setPagesOpen] = useState(false);
-  const [minimapOpen, setMinimapOpen] = useState(true);
+  /** "Always show minimap"; otherwise it appears while the view moves. */
+  const [minimapOpen, setMinimapOpen] = useState(false);
+  const [viewMoving, setViewMoving] = useState(false);
+  const [minimapPeek, setMinimapPeek] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [snapshots, setSnapshots] = useState<
     { id: string; title: string; createdAt: string }[]
@@ -391,6 +396,8 @@ export default function BoardPage() {
   const menuRef = useRef<HTMLDivElement>(null);
   const zoomMenuRef = useRef<HTMLDivElement>(null);
   useDismiss(menuOpen, setMenuOpen, menuRef);
+  const trayRef = useRef<HTMLDivElement>(null);
+  useDismiss(trayOpen, setTrayOpen, trayRef);
   useDismiss(zoomMenuOpen, setZoomMenuOpen, zoomMenuRef);
   const callPeers = useRef(new Set<string>());
   // Who was recording at the last presence update, to announce changes.
@@ -475,10 +482,20 @@ export default function BoardPage() {
   useEffect(() => {
     const wide = window.matchMedia('(min-width: 1100px)').matches;
     setPagesOpen(wide);
-    setMinimapOpen(wide);
   }, []);
   useLayoutEffect(() => {
     viewRef.current = view;
+  }, [view]);
+  // The minimap shows itself while the view pans or zooms, then fades out.
+  const firstView = useRef(true);
+  useEffect(() => {
+    if (firstView.current) {
+      firstView.current = false;
+      return;
+    }
+    setViewMoving(true);
+    const timer = setTimeout(() => setViewMoving(false), 1800);
+    return () => clearTimeout(timer);
   }, [view]);
   useEffect(() => () => remote.dispose(), [remote]);
 
@@ -2857,45 +2874,8 @@ export default function BoardPage() {
                 </span>
               )}
             </button>
-            <CallControls
-              call={call}
-              peers={peers}
-              selfPeerId={selfPeerId}
-              disabled={status !== 'live'}
-              onJoin={() => void callRef.current?.join()}
-              onLeave={() => callRef.current?.leave()}
-              onToggleMute={() => callRef.current?.setMuted(!call.muted)}
-            />
-            <button
-              className={`icon-button chat-toggle ${chatOpen ? 'is-active' : ''}`}
-              onClick={() => {
-                setChatOpen((open) => !open);
-                setLibraryOpen(false);
-                setUnread(0);
-              }}
-              aria-label={unread ? `Chat, ${unread} unread` : 'Chat'}
-              title="Chat"
-            >
-              <Icon name="chat" />
-              {unread > 0 && !chatOpen && (
-                <span className="unread-badge">
-                  {unread > 9 ? '9+' : unread}
-                </span>
-              )}
-            </button>
           </>
         )}
-        <button
-          className="button ghost small help-button"
-          title="Help and shortcuts · ?"
-          onClick={() => {
-            setHelpTab('features');
-            setHelpOpen(true);
-          }}
-        >
-          <Icon name="help" size={16} />
-          <span>Help</span>
-        </button>
         <button
           className="button small ai-button"
           title="Ask Claude or ChatGPT about this board"
@@ -2907,33 +2887,99 @@ export default function BoardPage() {
           <Icon name="sparkle" size={16} />
           <span>Connect AI</span>
         </button>
-        {board.role === 'owner' && !isLocal && (
+        {/* Call, chat, recording and sharing fold into a tray that opens on
+            hover (or a tap on touch screens), so the board stays clear. It
+            stays open while any of them is in use. */}
+        <div
+          ref={trayRef}
+          className={`tray ${trayOpen || call.joined || recording || (unread > 0 && !chatOpen) ? 'is-open' : ''}`}
+          onPointerLeave={(event) => {
+            if (event.pointerType === 'mouse') setTrayOpen(false);
+          }}
+        >
           <button
-            className="button primary small share-button"
-            onClick={() => setShareOpen(true)}
+            className="icon-button tray-handle"
+            aria-label={
+              trayOpen
+                ? 'Hide board tools'
+                : 'Show call, chat, recording and sharing'
+            }
+            aria-expanded={trayOpen}
+            title="Call, chat, record and share"
+            onClick={() => setTrayOpen((open) => !open)}
+            onPointerEnter={(event) => {
+              if (event.pointerType === 'mouse') setTrayOpen(true);
+            }}
           >
+            <Icon name="users" size={16} />
+            <Icon name="chat" size={16} />
             <Icon name="share" size={16} />
-            <span>Share</span>
           </button>
-        )}
-        <SessionRecorderControl
-          stageRef={stageRef}
-          title={board.title}
-          hasCall={!isLocal}
-          callStreams={() => callRef.current?.remoteStreams() ?? []}
-          callMicrophone={() => callRef.current?.microphoneStream() ?? null}
-          onNotice={setNotice}
-          locked={!canRecord(authUser)}
-          needsAccount={!authUser || Boolean(authUser.guest)}
-          onLocked={() =>
-            openUpgrade(
-              'Session recording is a Premium feature. Upgrade to record your lessons in HD.',
-            )
-          }
-          onRecordingChange={(recording) =>
-            clientRef.current?.setRecording(recording)
-          }
-        />
+          <div className="tray-body">
+            <div className="tray-items">
+              {!isLocal && (
+                <>
+                  <CallControls
+                    call={call}
+                    peers={peers}
+                    selfPeerId={selfPeerId}
+                    disabled={status !== 'live'}
+                    onJoin={() => void callRef.current?.join()}
+                    onLeave={() => callRef.current?.leave()}
+                    onToggleMute={() => callRef.current?.setMuted(!call.muted)}
+                  />
+                  <button
+                    className={`icon-button chat-toggle ${chatOpen ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setChatOpen((open) => !open);
+                      setLibraryOpen(false);
+                      setUnread(0);
+                    }}
+                    aria-label={unread ? `Chat, ${unread} unread` : 'Chat'}
+                    title="Chat"
+                  >
+                    <Icon name="chat" />
+                    {unread > 0 && !chatOpen && (
+                      <span className="unread-badge">
+                        {unread > 9 ? '9+' : unread}
+                      </span>
+                    )}
+                  </button>
+                </>
+              )}
+              {board.role === 'owner' && !isLocal && (
+                <button
+                  className="button primary small share-button"
+                  onClick={() => setShareOpen(true)}
+                >
+                  <Icon name="share" size={16} />
+                  <span>Share</span>
+                </button>
+              )}
+              <SessionRecorderControl
+                stageRef={stageRef}
+                title={board.title}
+                hasCall={!isLocal}
+                callStreams={() => callRef.current?.remoteStreams() ?? []}
+                callMicrophone={() =>
+                  callRef.current?.microphoneStream() ?? null
+                }
+                onNotice={setNotice}
+                locked={!canRecord(authUser)}
+                needsAccount={!authUser || Boolean(authUser.guest)}
+                onLocked={() =>
+                  openUpgrade(
+                    'Session recording is a Premium feature. Upgrade to record your lessons in HD.',
+                  )
+                }
+                onRecordingChange={(recording) => {
+                  setRecording(recording);
+                  clientRef.current?.setRecording(recording);
+                }}
+              />
+            </div>
+          </div>
+        </div>
         <div className="menu-anchor" ref={menuRef}>
           <button
             className={`icon-button ${menuOpen ? 'is-active' : ''}`}
@@ -3275,14 +3321,14 @@ export default function BoardPage() {
             <Icon name="image" size={20} />
           </button>
           <button
-            className={`dock-tool ${libraryOpen ? 'is-active' : ''}`}
+            className={`dock-tool dock-library ${libraryOpen ? 'is-active' : ''}`}
             onClick={toggleLibrary}
             aria-pressed={libraryOpen}
-            aria-label="Library"
-            data-tip="Library · B"
+            aria-label="Library: formulas, tables and diagrams"
+            data-tip="Formulas, tables, diagrams · B"
           >
             <Icon name="library" size={20} />
-            <kbd>B</kbd>
+            <span className="dock-label">Library</span>
           </button>
         </nav>
       </div>
@@ -3308,15 +3354,6 @@ export default function BoardPage() {
           <Icon name="redo" />
         </button>
         <span className="island-sep" />
-        <button
-          className="icon-button"
-          aria-label="Zoom out"
-          title="Zoom out · Ctrl/⌘ −"
-          onClick={() => zoomAt(1 / ZOOM_STEP)}
-          disabled={view.zoom <= MIN_ZOOM + 0.001}
-        >
-          <Icon name="minus" />
-        </button>
         <div className="menu-anchor" ref={zoomMenuRef}>
           <button
             className="zoom-value"
@@ -3392,7 +3429,7 @@ export default function BoardPage() {
               </label>
               <label className="menu-row toggle-row">
                 <Icon name="map" />
-                <span>Show minimap</span>
+                <span>Always show minimap</span>
                 <input
                   type="checkbox"
                   checked={minimapOpen}
@@ -3402,26 +3439,41 @@ export default function BoardPage() {
             </div>
           )}
         </div>
-        <button
-          className="icon-button"
-          aria-label="Zoom in"
-          title="Zoom in · Ctrl/⌘ +"
-          onClick={() => zoomAt(ZOOM_STEP)}
-          disabled={view.zoom >= MAX_ZOOM - 0.001}
-        >
-          <Icon name="plus" />
-        </button>
-        <button
-          className="icon-button"
-          aria-label="Zoom to fit"
-          title="Zoom to fit · Shift 1"
-          onClick={() => {
-            markManualView();
-            fitTo(unionBounds(pageObjects));
-          }}
-        >
-          <Icon name="fit" />
-        </button>
+        <div className={`tray zoom-tray ${zoomMenuOpen ? 'is-open' : ''}`}>
+          <div className="tray-body">
+            <div className="tray-items">
+              <button
+                className="icon-button"
+                aria-label="Zoom out"
+                title="Zoom out · Ctrl/⌘ −"
+                onClick={() => zoomAt(1 / ZOOM_STEP)}
+                disabled={view.zoom <= MIN_ZOOM + 0.001}
+              >
+                <Icon name="minus" />
+              </button>
+              <button
+                className="icon-button"
+                aria-label="Zoom in"
+                title="Zoom in · Ctrl/⌘ +"
+                onClick={() => zoomAt(ZOOM_STEP)}
+                disabled={view.zoom >= MAX_ZOOM - 0.001}
+              >
+                <Icon name="plus" />
+              </button>
+              <button
+                className="icon-button"
+                aria-label="Zoom to fit"
+                title="Zoom to fit · Shift 1"
+                onClick={() => {
+                  markManualView();
+                  fitTo(unionBounds(pageObjects));
+                }}
+              >
+                <Icon name="fit" />
+              </button>
+            </div>
+          </div>
+        </div>
         <span className="island-sep" />
         <button
           className="icon-button"
@@ -3437,7 +3489,13 @@ export default function BoardPage() {
       </div>
 
       {/* ---- Bottom right: minimap and presence ---- */}
-      <div className="corner-right">
+      <div
+        className="corner-right"
+        onPointerEnter={(event) => {
+          if (event.pointerType === 'mouse') setMinimapPeek(true);
+        }}
+        onPointerLeave={() => setMinimapPeek(false)}
+      >
         {otherPeople.length > 0 && !isLocal && (
           <div className="presence-chip" aria-live="polite">
             <span className={`status-dot ${othersHere.length ? 'live' : ''}`} />
@@ -3451,7 +3509,7 @@ export default function BoardPage() {
           </div>
         )}
         <Minimap
-          open={minimapOpen}
+          open={minimapOpen || viewMoving || minimapPeek}
           objects={pageObjects}
           view={view}
           size={size}
@@ -3465,6 +3523,16 @@ export default function BoardPage() {
           }}
           onGoToPage={switchPage}
         />
+        {!(minimapOpen || viewMoving || minimapPeek) && (
+          <button
+            className="icon-button minimap-peek"
+            aria-label="Show minimap"
+            title="Minimap · hover to peek, click to keep it open"
+            onClick={() => setMinimapOpen(true)}
+          >
+            <Icon name="map" />
+          </button>
+        )}
       </div>
 
       {/* ---- Selection inspector ---- */}

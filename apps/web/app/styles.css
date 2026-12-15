@@ -4068,12 +4068,10 @@ kbd {
     display: none;
   }
   .share-button span,
-  .ai-button span,
-  .help-button span {
+  .ai-button span {
     display: none;
   }
-  .ai-button,
-  .help-button {
+  .ai-button {
     width: 36px;
     padding: 0;
   }
@@ -5255,5 +5253,146 @@ button.plan-chip.is-pro {
   }
   .site-notice-message {
     white-space: normal;
+  }
+}
+
+/* ---- Folding trays ----
+   Secondary controls tuck away and slide out on hover (a tap on touch
+   screens), so the canvas stays clear. The body animates its width from
+   0fr to 1fr; items inside fade and slide in a beat behind it. */
+.tray {
+  display: flex;
+  align-items: center;
+}
+.tray-body {
+  display: grid;
+  grid-template-columns: 0fr;
+  transition: grid-template-columns 0.32s var(--ease);
+}
+.tray-items {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateX(8px);
+  transition:
+    opacity 0.2s,
+    transform 0.32s var(--ease);
+}
+.tray.is-open .tray-body,
+.tray:focus-within .tray-body {
+  grid-template-columns: 1fr;
+}
+.tray.is-open .tray-items,
+.tray:focus-within .tray-items {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0.06s;
+}
+/* Room for focus rings and badges once open. */
+.tray.is-open .tray-items {
+  padding: 2px;
+  margin: -2px;
+}
+
+/* The handle previews what is inside: three small icons in a soft pill. */
+.tray-handle {
+  display: flex;
+  gap: 3px;
+  width: auto;
+  padding: 0 9px;
+  border-radius: 999px;
+  color: var(--ink-3);
+  background: var(--bg-2);
+  transition:
+    opacity 0.2s,
+    max-width 0.32s var(--ease),
+    padding 0.32s var(--ease);
+  max-width: 90px;
+  overflow: hidden;
+}
+.tray-handle:hover {
+  color: var(--ink);
+}
+.tray.is-open .tray-handle {
+  max-width: 0;
+  padding: 0;
+  opacity: 0;
+}
+
+/* Zoom: the percentage stays; −, + and fit slide out beside it. */
+.island-zoom:hover .zoom-tray .tray-body,
+.island-zoom:focus-within .zoom-tray .tray-body {
+  grid-template-columns: 1fr;
+}
+.island-zoom:hover .zoom-tray .tray-items,
+.island-zoom:focus-within .zoom-tray .tray-items {
+  opacity: 1;
+  transform: none;
+}
+@media (hover: none) {
+  /* Touch screens pinch to zoom; the buttons come with the zoom menu. */
+  .zoom-tray:not(.is-open) .tray-body {
+    grid-template-columns: 0fr;
+  }
+}
+
+/* The minimap fades in while the view moves or the corner is hovered. */
+.corner-right .minimap {
+  animation: minimap-in 0.22s var(--ease);
+}
+@keyframes minimap-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+}
+.minimap-peek {
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  border-radius: 12px;
+}
+
+/* Library: a labelled, tinted button so it is easy to find in the dock. */
+.dock-tool.dock-library {
+  display: flex;
+  gap: 7px;
+  width: auto;
+  padding: 0 13px 0 11px;
+  margin-left: 2px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font: 600 13.5px var(--ui);
+}
+.dock-tool.dock-library:hover:not(:disabled) {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.dock-tool.dock-library.is-active,
+.dock-tool.dock-library.is-active:hover {
+  color: #fff;
+  background: var(--accent);
+}
+@media (max-width: 640px) {
+  .dock-tool.dock-library {
+    width: 42px;
+    padding: 0;
+    justify-content: center;
+  }
+  .dock-library .dock-label {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tray-body,
+  .tray-items,
+  .tray-handle {
+    transition: none;
+  }
+  .corner-right .minimap {
+    animation: none;
   }
 }
