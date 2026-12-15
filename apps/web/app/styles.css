@@ -2712,7 +2712,8 @@ kbd {
   color: var(--ink-2);
   background: var(--bg-3);
 }
-.chat-toggle .unread-badge {
+.chat-toggle .unread-badge,
+.tray-handle .unread-badge {
   position: absolute;
   top: 2px;
   right: 1px;
@@ -5258,8 +5259,9 @@ button.plan-chip.is-pro {
 
 /* ---- Folding trays ----
    Secondary controls tuck away and slide out on hover (a tap on touch
-   screens), so the canvas stays clear. The body animates its width from
-   0fr to 1fr; items inside fade and slide in a beat behind it. */
+   screens), so the canvas stays clear. The handle never moves: the body
+   grows from 0fr to 1fr on its far side, and its items fade and slide in a
+   beat behind it. Closing waits a moment, so brushing past never flickers. */
 .tray {
   display: flex;
   align-items: center;
@@ -5267,7 +5269,7 @@ button.plan-chip.is-pro {
 .tray-body {
   display: grid;
   grid-template-columns: 0fr;
-  transition: grid-template-columns 0.32s var(--ease);
+  transition: grid-template-columns 0.34s var(--ease) 0.05s;
 }
 .tray-items {
   display: flex;
@@ -5276,29 +5278,35 @@ button.plan-chip.is-pro {
   min-width: 0;
   overflow: hidden;
   opacity: 0;
-  transform: translateX(8px);
+  transform: translateX(10px);
   transition:
-    opacity 0.2s,
-    transform 0.32s var(--ease);
+    opacity 0.16s,
+    transform 0.34s var(--ease);
 }
 .tray.is-open .tray-body,
 .tray:focus-within .tray-body {
   grid-template-columns: 1fr;
+  transition-delay: 0s;
 }
 .tray.is-open .tray-items,
 .tray:focus-within .tray-items {
   opacity: 1;
   transform: none;
-  transition-delay: 0.06s;
+  transition:
+    opacity 0.22s 0.1s,
+    transform 0.34s var(--ease);
 }
-/* Room for focus rings and badges once open. */
-.tray.is-open .tray-items {
-  padding: 2px;
-  margin: -2px;
+/* Room for focus rings and badges, kept the same open or shut so the
+   width never jumps. */
+.tray-items {
+  padding: 3px 4px 3px 2px;
+  margin: -3px 0;
 }
 
-/* The handle previews what is inside: three small icons in a soft pill. */
+/* The handle previews what is inside: three small icons in a soft pill. It
+   keeps one size whether the tray is open or not. */
 .tray-handle {
+  position: relative;
   display: flex;
   gap: 3px;
   width: auto;
@@ -5307,36 +5315,32 @@ button.plan-chip.is-pro {
   color: var(--ink-3);
   background: var(--bg-2);
   transition:
-    opacity 0.2s,
-    max-width 0.32s var(--ease),
-    padding 0.32s var(--ease);
-  max-width: 90px;
-  overflow: hidden;
+    color 0.15s,
+    background 0.15s;
 }
-.tray-handle:hover {
+.tray-handle:hover,
+.tray-handle.is-active {
   color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
 }
-.tray.is-open .tray-handle {
-  max-width: 0;
-  padding: 0;
-  opacity: 0;
+.tray-handle .unread-badge {
+  top: -4px;
+  right: -4px;
 }
 
 /* Zoom: the percentage stays; −, + and fit slide out beside it. */
 .island-zoom:hover .zoom-tray .tray-body,
 .island-zoom:focus-within .zoom-tray .tray-body {
   grid-template-columns: 1fr;
+  transition-delay: 0s;
+}
+.zoom-tray .tray-body {
+  transition-delay: 0.3s;
 }
 .island-zoom:hover .zoom-tray .tray-items,
 .island-zoom:focus-within .zoom-tray .tray-items {
   opacity: 1;
   transform: none;
-}
-@media (hover: none) {
-  /* Touch screens pinch to zoom; the buttons come with the zoom menu. */
-  .zoom-tray:not(.is-open) .tray-body {
-    grid-template-columns: 0fr;
-  }
 }
 
 /* The minimap fades in while the view moves or the corner is hovered. */
@@ -5389,6 +5393,7 @@ button.plan-chip.is-pro {
 @media (prefers-reduced-motion: reduce) {
   .tray-body,
   .tray-items,
+  .tray.is-open .tray-items,
   .tray-handle {
     transition: none;
   }

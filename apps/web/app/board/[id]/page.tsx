@@ -397,6 +397,8 @@ export default function BoardPage() {
   const zoomMenuRef = useRef<HTMLDivElement>(null);
   useDismiss(menuOpen, setMenuOpen, menuRef);
   const trayRef = useRef<HTMLDivElement>(null);
+  const trayTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const trayPointer = useRef('');
   useDismiss(trayOpen, setTrayOpen, trayRef);
   useDismiss(zoomMenuOpen, setZoomMenuOpen, zoomMenuRef);
   const callPeers = useRef(new Set<string>());
@@ -2486,6 +2488,12 @@ export default function BoardPage() {
     );
 
   const scale = 1 / view.zoom;
+  // Anyone in the voice call (or this tab joining it) keeps the call
+  // controls out of the tray.
+  const voiceLive =
+    call.joined ||
+    call.joining ||
+    peers.some((peer) => peer.inCall && peer.peerId !== selfPeerId);
   const saveLabel = isLocal
     ? 'Scratch · not saved'
     : status === 'offline'
@@ -2876,76 +2884,67 @@ export default function BoardPage() {
             </button>
           </>
         )}
-        <button
-          className="button small ai-button"
-          title="Ask Claude or ChatGPT about this board"
-          onClick={() => {
-            setHelpTab('ai');
-            setHelpOpen(true);
-          }}
-        >
-          <Icon name="sparkle" size={16} />
-          <span>Connect AI</span>
-        </button>
-        {/* Call, chat, recording and sharing fold into a tray that opens on
-            hover (or a tap on touch screens), so the board stays clear. It
-            stays open while any of them is in use. */}
+        {/* A running voice call always shows, outside the tray, so everyone
+            can see who is talking without opening anything. */}
+        {!isLocal && voiceLive && (
+          <CallControls
+            call={call}
+            peers={peers}
+            selfPeerId={selfPeerId}
+            disabled={status !== 'live'}
+            onJoin={() => void callRef.current?.join()}
+            onLeave={() => callRef.current?.leave()}
+            onToggleMute={() => callRef.current?.setMuted(!call.muted)}
+          />
+        )}
+        {/* Call, chat, recording and sharing fold into a tray. Its handle
+            stays put and the tools slide out to its left, so nothing moves
+            under the pointer; it closes a moment after the pointer leaves. */}
         <div
           ref={trayRef}
-          className={`tray ${trayOpen || call.joined || recording || (unread > 0 && !chatOpen) ? 'is-open' : ''}`}
+          className={`tray ${trayOpen || recording ? 'is-open' : ''}`}
+          onPointerEnter={(event) => {
+            if (event.pointerType !== 'mouse') return;
+            clearTimeout(trayTimer.current);
+            setTrayOpen(true);
+          }}
           onPointerLeave={(event) => {
-            if (event.pointerType === 'mouse') setTrayOpen(false);
+            if (event.pointerType !== 'mouse') return;
+            clearTimeout(trayTimer.current);
+            trayTimer.current = setTimeout(() => setTrayOpen(false), 400);
           }}
         >
-          <button
-            className="icon-button tray-handle"
-            aria-label={
-              trayOpen
-                ? 'Hide board tools'
-                : 'Show call, chat, recording and sharing'
-            }
-            aria-expanded={trayOpen}
-            title="Call, chat, record and share"
-            onClick={() => setTrayOpen((open) => !open)}
-            onPointerEnter={(event) => {
-              if (event.pointerType === 'mouse') setTrayOpen(true);
-            }}
-          >
-            <Icon name="users" size={16} />
-            <Icon name="chat" size={16} />
-            <Icon name="share" size={16} />
-          </button>
           <div className="tray-body">
             <div className="tray-items">
+              {!isLocal && !voiceLive && (
+                <CallControls
+                  call={call}
+                  peers={peers}
+                  selfPeerId={selfPeerId}
+                  disabled={status !== 'live'}
+                  onJoin={() => void callRef.current?.join()}
+                  onLeave={() => callRef.current?.leave()}
+                  onToggleMute={() => callRef.current?.setMuted(!call.muted)}
+                />
+              )}
               {!isLocal && (
-                <>
-                  <CallControls
-                    call={call}
-                    peers={peers}
-                    selfPeerId={selfPeerId}
-                    disabled={status !== 'live'}
-                    onJoin={() => void callRef.current?.join()}
-                    onLeave={() => callRef.current?.leave()}
-                    onToggleMute={() => callRef.current?.setMuted(!call.muted)}
-                  />
-                  <button
-                    className={`icon-button chat-toggle ${chatOpen ? 'is-active' : ''}`}
-                    onClick={() => {
-                      setChatOpen((open) => !open);
-                      setLibraryOpen(false);
-                      setUnread(0);
-                    }}
-                    aria-label={unread ? `Chat, ${unread} unread` : 'Chat'}
-                    title="Chat"
-                  >
-                    <Icon name="chat" />
-                    {unread > 0 && !chatOpen && (
-                      <span className="unread-badge">
-                        {unread > 9 ? '9+' : unread}
-                      </span>
-                    )}
-                  </button>
-                </>
+                <button
+                  className={`icon-button chat-toggle ${chatOpen ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setChatOpen((open) => !open);
+                    setLibraryOpen(false);
+                    setUnread(0);
+                  }}
+                  aria-label={unread ? `Chat, ${unread} unread` : 'Chat'}
+                  title="Chat"
+                >
+                  <Icon name="chat" />
+                  {unread > 0 && !chatOpen && (
+                    <span className="unread-badge">
+                      {unread > 9 ? '9+' : unread}
+                    </span>
+                  )}
+                </button>
               )}
               {board.role === 'owner' && !isLocal && (
                 <button
@@ -2979,7 +2978,47 @@ export default function BoardPage() {
               />
             </div>
           </div>
+          <button
+            className={`icon-button tray-handle ${trayOpen ? 'is-active' : ''}`}
+            aria-label={
+              trayOpen
+                ? 'Hide board tools'
+                : unread > 0 && !chatOpen
+                  ? `Show call, chat, recording and sharing. ${unread} unread messages`
+                  : 'Show call, chat, recording and sharing'
+            }
+            aria-expanded={trayOpen}
+            title="Call, chat, record and share"
+            onPointerDown={(event) => {
+              trayPointer.current = event.pointerType;
+            }}
+            onClick={() => {
+              // A mouse already opened it by hovering, so a click keeps it
+              // open; a tap (or the keyboard) toggles it.
+              const mouse = trayPointer.current === 'mouse';
+              trayPointer.current = '';
+              setTrayOpen((open) => mouse || !open);
+            }}
+          >
+            <Icon name="users" size={16} />
+            <Icon name="chat" size={16} />
+            <Icon name="share" size={16} />
+            {unread > 0 && !chatOpen && !trayOpen && (
+              <span className="unread-badge">{unread > 9 ? '9+' : unread}</span>
+            )}
+          </button>
         </div>
+        <button
+          className="button small ai-button"
+          title="Ask Claude or ChatGPT about this board"
+          onClick={() => {
+            setHelpTab('ai');
+            setHelpOpen(true);
+          }}
+        >
+          <Icon name="sparkle" size={16} />
+          <span>Connect AI</span>
+        </button>
         <div className="menu-anchor" ref={menuRef}>
           <button
             className={`icon-button ${menuOpen ? 'is-active' : ''}`}
