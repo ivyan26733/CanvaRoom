@@ -1,7 +1,7 @@
 import { ImageResponse } from 'next/og';
 
 export const alt =
-  'CanvaRoom — free online collaborative whiteboard with voice and chat';
+  'CanvaRoom — the whiteboard your AI can draw on. Works with Claude and other AI apps.';
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 
@@ -39,7 +39,7 @@ export default function OpenGraphImage() {
       </div>
       <div style={{ display: 'flex', flexDirection: 'column' }}>
         <div style={{ fontSize: 30, color: '#8c887f', marginBottom: 18 }}>
-          Free online whiteboard · voice · chat
+          Works with Claude, ChatGPT and other AI apps
         </div>
         <div
           style={{
@@ -51,15 +51,19 @@ export default function OpenGraphImage() {
             letterSpacing: -3,
           }}
         >
-          <span>Think out loud,</span>
-          <span style={{ color: '#ff4f1f' }}>together.</span>
+          <span>The whiteboard</span>
+          <span style={{ display: 'flex' }}>
+            {'your\u00a0'}
+            <span style={{ color: '#ff4f1f' }}>AI</span>
+            {'\u00a0can draw on.'}
+          </span>
         </div>
       </div>
       <div style={{ display: 'flex', gap: 40, fontSize: 26, color: '#a19d94' }}>
-        <span>Live strokes</span>
-        <span>Built-in voice</span>
-        <span>Pages &amp; zoom</span>
-        <span>Templates</span>
+        <span>Mind maps</span>
+        <span>Flowcharts</span>
+        <span>Revision boards</span>
+        <span>Edit together live</span>
       </div>
     </div>,
     size,

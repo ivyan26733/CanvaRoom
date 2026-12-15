@@ -748,32 +748,26 @@ kbd {
     radial-gradient(circle at 1px 1px, #33322e 1px, transparent 0) 0 0 / 22px
       22px,
     #121211;
-  --demo-ink: #f1eee7;
 }
 /* Members reach their boards from the header, so the hero takes the row. */
 .landing-member {
   grid-template-columns: minmax(0, 1fr);
 }
-.landing-member .live-demo,
-.landing-member .landing-copy {
+.landing-member .landing-copy,
+.landing-member .aih {
   width: 100%;
   max-width: 1240px;
   margin-inline: auto;
-}
-.landing-member .live-demo {
-  inset-inline: 0;
-  padding-inline: clamp(16px, 4vw, 64px);
-}
-.landing-member .landing-points {
-  max-width: none;
 }
 .landing-stage::after {
   content: '';
   position: absolute;
   inset: 0;
-  background:
-    linear-gradient(to top, #121211 26%, #121211cc 40%, transparent 56%),
-    radial-gradient(ellipse at 85% 0%, rgb(255 79 31 / 16%), transparent 50%);
+  background: radial-gradient(
+    ellipse at 85% 0%,
+    rgb(255 79 31 / 16%),
+    transparent 50%
+  );
   pointer-events: none;
 }
 .landing-brand {
@@ -784,233 +778,6 @@ kbd {
   gap: 10px;
   font: 700 19px/1 var(--display);
   letter-spacing: -0.02em;
-}
-.live-demo {
-  position: absolute;
-  inset: 76px clamp(12px, 3vw, 48px) auto;
-  height: 46%;
-}
-.live-demo > svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-.demo-note {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: note-in 9s var(--ease) infinite;
-}
-.demo-note-b {
-  animation-delay: 1.2s;
-}
-.demo-note text {
-  fill: #1b1b1b;
-  font: 700 17px var(--ui);
-}
-.demo-note .demo-small {
-  font: 500 13px var(--ui);
-  opacity: 0.7;
-}
-@keyframes note-in {
-  0%,
-  6% {
-    opacity: 0;
-    transform: scale(0.8) rotate(-4deg);
-  }
-  14%,
-  90% {
-    opacity: 1;
-    transform: scale(1) rotate(-1.5deg);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1) rotate(-1.5deg);
-  }
-}
-.demo-box {
-  fill: rgb(45 91 255 / 14%);
-  stroke: #6d8cff;
-  stroke-width: 2.5;
-}
-.demo-label {
-  fill: #c9d3ff;
-  font: 600 22px var(--display);
-}
-.demo-arrow {
-  fill: none;
-  stroke: #8c887f;
-  stroke-width: 2;
-  stroke-dasharray: 6 7;
-}
-.demo-ink {
-  fill: none;
-  stroke: var(--demo-ink);
-  stroke-width: 5;
-  stroke-linecap: round;
-  stroke-dasharray: 520;
-  stroke-dashoffset: 520;
-  animation: ink 9s ease-in-out infinite;
-}
-.demo-ink-2 {
-  stroke: #ff4f1f;
-  stroke-width: 6;
-  animation-delay: 3.2s;
-}
-@keyframes ink {
-  0%,
-  4% {
-    stroke-dashoffset: 520;
-    opacity: 1;
-  }
-  38%,
-  88% {
-    stroke-dashoffset: 0;
-    opacity: 1;
-  }
-  100% {
-    stroke-dashoffset: 0;
-    opacity: 0;
-  }
-}
-.demo-name {
-  fill: #fff;
-  font: 600 12px var(--ui);
-}
-.demo-cursor-a {
-  animation: cursor-a 9s ease-in-out infinite;
-}
-.demo-cursor-b {
-  animation: cursor-b 9s ease-in-out infinite;
-}
-@keyframes cursor-a {
-  0%,
-  4% {
-    transform: translate(108px, 150px);
-  }
-  10% {
-    transform: translate(160px, 104px);
-  }
-  17% {
-    transform: translate(214px, 140px);
-  }
-  24% {
-    transform: translate(262px, 180px);
-  }
-  31% {
-    transform: translate(318px, 132px);
-  }
-  38% {
-    transform: translate(404px, 118px);
-  }
-  60% {
-    transform: translate(250px, 330px);
-  }
-  80% {
-    transform: translate(180px, 260px);
-  }
-  100% {
-    transform: translate(108px, 150px);
-  }
-}
-@keyframes cursor-b {
-  0% {
-    transform: translate(700px, 440px);
-  }
-  35% {
-    transform: translate(520px, 318px);
-  }
-  42% {
-    transform: translate(580px, 302px);
-  }
-  50% {
-    transform: translate(660px, 330px);
-  }
-  58% {
-    transform: translate(700px, 420px);
-  }
-  78% {
-    transform: translate(640px, 210px);
-  }
-  100% {
-    transform: translate(700px, 440px);
-  }
-}
-.demo-call,
-.demo-chat {
-  position: absolute;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 7px 12px 7px 7px;
-  border: 1px solid #2c2b28;
-  border-radius: 999px;
-  background: #1c1c1aeb;
-  backdrop-filter: blur(8px);
-  font-size: 13px;
-}
-.demo-call {
-  top: -50px;
-  right: 0;
-}
-.demo-avatar {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  margin-right: -8px;
-  border: 2px solid #1c1c1a;
-  border-radius: 50%;
-  color: #fff;
-  font-size: 11px;
-  font-weight: 700;
-}
-.demo-avatar.speaking {
-  box-shadow: 0 0 0 2px #3ccf7f;
-  animation: speak 1.4s ease-in-out infinite;
-}
-@keyframes speak {
-  50% {
-    box-shadow: 0 0 0 4px #3ccf7f66;
-  }
-}
-.demo-call-label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: 16px;
-  color: #b4b0a6;
-}
-.demo-chat {
-  bottom: -8px;
-  right: 4%;
-  max-width: 300px;
-  padding: 10px 14px;
-  border-radius: 14px 14px 4px 14px;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  color: #d8d4cb;
-  animation: chat-in 9s var(--ease) infinite;
-}
-.demo-chat strong {
-  color: #3ccf7f;
-  font-size: 12px;
-}
-@keyframes chat-in {
-  0%,
-  44% {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  50%,
-  92% {
-    opacity: 1;
-    transform: none;
-  }
-  100% {
-    opacity: 0;
-  }
 }
 .landing-copy {
   position: relative;
@@ -1028,25 +795,6 @@ kbd {
 .landing-copy em {
   font-style: normal;
   color: var(--accent);
-}
-.landing-points {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(16px, 2.4vw, 36px);
-  max-width: 940px;
-  margin: 0;
-  padding: 22px 0 0;
-  border-top: 1px solid #2c2b28;
-  list-style: none;
-  color: #a19d94;
-  font-size: 14px;
-  line-height: 1.5;
-}
-.landing-points strong {
-  display: block;
-  margin-bottom: 4px;
-  color: #f1eee7;
-  font-weight: 600;
 }
 .landing-auth {
   display: flex;
@@ -4047,16 +3795,6 @@ kbd {
    Responsive
    ========================================================================== */
 
-@media (max-width: 1180px) {
-  .landing:not(.landing-member) .landing-points {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-  .landing:not(.landing-member) .landing-points li:nth-child(n + 3) {
-    display: none;
-  }
-}
-
 @media (max-width: 1220px) {
   .island-zoom,
   .corner-right {
@@ -4106,12 +3844,6 @@ kbd {
   .landing-copy h1 {
     font-size: clamp(36px, 12vw, 64px);
     margin-bottom: 0;
-  }
-  .landing-points {
-    display: none;
-  }
-  .demo-chat {
-    display: none;
   }
   .landing-mobile-brand {
     display: flex;
@@ -4330,9 +4062,6 @@ kbd {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
-  }
-  .demo-ink {
-    stroke-dashoffset: 0;
   }
 }
 

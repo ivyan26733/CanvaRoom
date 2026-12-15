@@ -13,6 +13,10 @@ const ROWS: { label: string; cells: [Cell, Cell, Cell] }[] = [
     label: 'People on a board',
     cells: ['You + 2', 'Just you', 'Unlimited'],
   },
+  {
+    label: 'Connect your AI: Claude and other MCP apps',
+    cells: [true, true, true],
+  },
   { label: 'Live drawing, voice and chat', cells: [true, true, true] },
   { label: 'Pages, templates, zoom, history', cells: [true, true, true] },
   {

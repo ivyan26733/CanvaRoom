@@ -6,6 +6,7 @@ import {
   HomeContent,
   JsonLd,
 } from './components/marketing';
+import { AiHeroDemo } from './components/ai-hero';
 import { HomeClient } from './home-client';
 import { HOME_FAQ, SITE } from './lib/site';
 import { currencyForCountry } from './lib/pricing';
@@ -42,7 +43,7 @@ export default async function HomePage({
           },
         ]}
       />
-      <HomeClient hasSession={hasSession}>
+      <HomeClient hasSession={hasSession} hero={<AiHeroDemo />}>
         <HomeContent currency={currency} />
       </HomeClient>
     </>
