@@ -102,6 +102,19 @@ const PARK_AFTER_MS = 3 * 60_000;
 /** While a hidden tab can't let go yet (a call, unsaved edits), check again. */
 const PARK_RETRY_MS = 60_000;
 /**
+ * A visible tab nobody has touched for this long lets go of its connection
+ * too, when no one else is on the board to send it changes. Any key, click,
+ * scroll or pointer movement reconnects it at once.
+ */
+const IDLE_PARK_MS = 30 * 60_000;
+const IDLE_CHECK_MS = 60_000;
+const INPUT_EVENTS = [
+  'pointerdown',
+  'pointermove',
+  'keydown',
+  'wheel',
+] as const;
+/**
  * Failed connections in a row before asking whether the person is still
  * signed in. A refused upgrade looks the same as a network error to the
  * page, so without asking, a signed-out tab retried forever.
@@ -179,6 +192,11 @@ export class RealtimeClient {
   /** Hidden long enough to let go of the connection until shown again. */
   private parked = false;
   private parkTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When the person last used this tab, for parking idle visible tabs. */
+  private lastInput = Date.now();
+  private idleTimer: ReturnType<typeof setInterval> | undefined;
+  /** Other tabs on this board; an idle tab stays connected while any are. */
+  private others = 0;
   /** Connections that closed before their welcome, in a row. */
   private failures = 0;
   private checkingSession = false;
@@ -205,7 +223,26 @@ export class RealtimeClient {
     window.addEventListener('pageshow', this.onPageShow);
     document.addEventListener('visibilitychange', this.onVisible);
     if (document.visibilityState === 'hidden') this.onVisible();
+    for (const type of INPUT_EVENTS)
+      window.addEventListener(type, this.onInput, { passive: true });
+    this.idleTimer = setInterval(this.parkIfIdle, IDLE_CHECK_MS);
   }
+
+  private onInput = () => {
+    this.lastInput = Date.now();
+    if (this.parked && document.visibilityState === 'visible') this.wake();
+  };
+
+  /** Parks a visible tab left untouched, when that interrupts nobody. */
+  private parkIfIdle = () => {
+    if (
+      document.visibilityState === 'visible' &&
+      !this.parked &&
+      this.others === 0 &&
+      Date.now() - this.lastInput > IDLE_PARK_MS
+    )
+      this.park(true);
+  };
 
   /** Unsent edits belong to one person on one board. */
   private get outboxKey() {
@@ -274,6 +311,10 @@ export class RealtimeClient {
       } catch {
         return;
       }
+      if (message.t === 'welcome' || message.t === 'presence')
+        this.others = message.peers.filter(
+          (peer) => peer.peerId !== this.peerId,
+        ).length;
       if (message.t === 'welcome') {
         welcomed = true;
         if (this.next === socket) {
@@ -473,13 +514,8 @@ export class RealtimeClient {
       return;
     }
     if (this.parked) {
-      // Reconnect; the welcome brings the board up to date.
-      this.parked = false;
-      this.away = false;
-      this.retryDelay = 0;
-      this.socket = null;
-      this.next = null;
-      this.connect();
+      this.lastInput = Date.now();
+      this.wake();
       return;
     }
     this.setAway(false);
@@ -498,13 +534,28 @@ export class RealtimeClient {
     this.reconnectNow();
   };
 
+  /** Reconnects a parked tab; the welcome brings the board up to date. */
+  private wake() {
+    this.parked = false;
+    this.away = false;
+    this.retryDelay = 0;
+    this.socket = null;
+    this.next = null;
+    this.connect();
+  }
+
   /**
-   * Lets go of the connection of a tab that has stayed hidden, unless that
-   * would interrupt something: a call, a recording, an unfinished gesture, or
-   * edits the server hasn't confirmed yet.
+   * Lets go of the connection of a tab that has stayed hidden (or, when
+   * `idle`, stayed visible but untouched), unless that would interrupt
+   * something: a call, a recording, an unfinished gesture, or edits the
+   * server hasn't confirmed yet.
    */
-  private park = () => {
-    if (this.closed || this.parked || document.visibilityState !== 'hidden')
+  private park = (idle?: boolean) => {
+    if (
+      this.closed ||
+      this.parked ||
+      (idle !== true && document.visibilityState !== 'hidden')
+    )
       return;
     if (
       this.call.inCall ||
@@ -513,7 +564,8 @@ export class RealtimeClient {
       this.next ||
       this.handlers.isBusy?.()
     ) {
-      this.parkTimer = setTimeout(this.park, PARK_RETRY_MS);
+      // A hidden tab tries again soon; an idle one at its next check.
+      if (idle !== true) this.parkTimer = setTimeout(this.park, PARK_RETRY_MS);
       return;
     }
     this.flushLive();
@@ -726,6 +778,9 @@ export class RealtimeClient {
     window.removeEventListener('pagehide', this.onPageHide);
     window.removeEventListener('pageshow', this.onPageShow);
     document.removeEventListener('visibilitychange', this.onVisible);
+    for (const type of INPUT_EVENTS)
+      window.removeEventListener(type, this.onInput);
+    clearInterval(this.idleTimer);
     for (const socket of [this.socket, this.next])
       if (socket?.readyState === WebSocket.OPEN) socket.send('{"t":"bye"}');
     this.next?.close();
