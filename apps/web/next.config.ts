@@ -19,6 +19,8 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // Next.js suggests security upgrades for this app.
+  experimental: { agentUpgrade: 'security' },
   // Which build a page is running, for the performance reports: the commit
   // Vercel built from (short), or "dev" locally.
   env: {
