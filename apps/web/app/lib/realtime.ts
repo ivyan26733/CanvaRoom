@@ -106,7 +106,7 @@ const PARK_RETRY_MS = 60_000;
  * too, when no one else is on the board to send it changes. Any key, click,
  * scroll or pointer movement reconnects it at once.
  */
-const IDLE_PARK_MS = 30 * 60_000;
+const IDLE_PARK_MS = 5 * 60_000;
 const IDLE_CHECK_MS = 60_000;
 const INPUT_EVENTS = [
   'pointerdown',

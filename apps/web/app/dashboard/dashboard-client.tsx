@@ -453,6 +453,9 @@ function BoardCard({
     <article className="board-card">
       <Link
         href={`/board/${board.id}`}
+        // Prefetching every card ran a server render per board on each
+        // dashboard visit; boards load on click instead.
+        prefetch={false}
         className="board-card-link"
         transitionTypes={BOARD_NAV.transitionTypes}
       >

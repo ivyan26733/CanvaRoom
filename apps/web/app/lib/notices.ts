@@ -34,10 +34,14 @@ const URGENCY: Notice['kind'][] = ['outage', 'maintenance', 'update', 'info'];
 export const byUrgency = (a: Notice, b: Notice) =>
   URGENCY.indexOf(a.kind) - URGENCY.indexOf(b.kind);
 
-/** How often open pages check for new notices. */
-const REFRESH_MS = 3 * 60_000;
+/** A tab coming back checks again only after this long. */
+const REFRESH_MS = 30 * 60_000;
 
-/** Live notices, refreshed every few minutes and when the tab comes back. */
+/**
+ * Live notices, loaded with the page and again when a tab comes back after
+ * a while. No timer: polling ran a server function every few minutes for
+ * every open page.
+ */
 export function useNotices(history = false) {
   const [notices, setNotices] = useState<Notice[] | null>(null);
   useEffect(() => {
@@ -46,15 +50,20 @@ export function useNotices(history = false) {
       api<{ notices: Notice[] }>(`/notices${history ? '?history=1' : ''}`)
         .then((result) => !cancelled && setNotices(result.notices))
         .catch(() => !cancelled && setNotices((current) => current ?? []));
+    let loadedAt = Date.now();
     void load();
-    const timer = window.setInterval(() => void load(), REFRESH_MS);
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void load();
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - loadedAt > REFRESH_MS
+      ) {
+        loadedAt = Date.now();
+        void load();
+      }
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [history]);

@@ -1036,9 +1036,14 @@ app.post('/api/admin/email-campaigns', async (request, reply) => {
 
 // ---- Accounts ----
 
-app.get('/api/auth/me', async (request) => ({
-  user: (await userFromRequest(request.raw)) ?? null,
-}));
+app.get('/api/auth/me', async (request) => {
+  const user = (await userFromRequest(request.raw)) ?? null;
+  // Opening any page counts as activity for the admin console, in place of
+  // a once-a-minute heartbeat that kept a server function busy.
+  if (user && !user.guest && adminStore)
+    await adminStore.recordAccountActivity(user.id).catch(() => {});
+  return { user };
+});
 
 app.post('/api/auth/signup', async (request, reply) => {
   const body = z
