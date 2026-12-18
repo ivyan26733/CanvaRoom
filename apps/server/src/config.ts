@@ -16,6 +16,11 @@ const environmentSchema = z.object({
   DATABASE_URL: z.string().optional(),
   // Board images. Without a token they are kept on local disk (dev only).
   BLOB_READ_WRITE_TOKEN: z.string().optional(),
+  // Cloudflare R2, where new board images go. Blob above keeps the older ones.
+  R2_ACCOUNT_ID: z.string().optional(),
+  R2_ACCESS_KEY_ID: z.string().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().optional(),
+  R2_BUCKET: z.string().optional(),
   // Comma-separated TURN URLs plus credentials, for peers behind strict NATs.
   TURN_URLS: z.string().optional(),
   TURN_USERNAME: z.string().optional(),
@@ -130,6 +135,17 @@ export const config = {
   redisUrl: env.REDIS_URL || env.KV_URL || undefined,
   databaseUrl: env.DATABASE_URL || undefined,
   blobEnabled: Boolean(env.BLOB_READ_WRITE_TOKEN),
+  r2:
+    env.R2_ACCOUNT_ID &&
+    env.R2_ACCESS_KEY_ID &&
+    env.R2_SECRET_ACCESS_KEY &&
+    env.R2_BUCKET
+      ? {
+          endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${env.R2_BUCKET}`,
+          accessKeyId: env.R2_ACCESS_KEY_ID,
+          secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+        }
+      : undefined,
   resendApiKey: env.RESEND_API_KEY || undefined,
   smtp:
     env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS

@@ -84,7 +84,6 @@ import {
   validSessionToken,
 } from './sfu.js';
 import {
-  blobWritesPaused,
   copyImages,
   deleteImages,
   MAX_IMAGE_BYTES,
@@ -93,6 +92,7 @@ import {
   sniffImage,
   uploadedImages,
   UPLOADS_PAUSED_MESSAGE,
+  uploadsPaused,
 } from './images.js';
 import {
   applyPayment,
@@ -1537,13 +1537,13 @@ app.delete('/api/boards/:boardId', async (request, reply) => {
   if (!access) return apiError(reply, 404, 'Board not found.');
   if (access.role !== 'owner')
     return apiError(reply, 403, 'Only the board owner can delete this board.');
-  // Listing a board's images is a paid-for Blob operation, so only boards
+  // Listing a board's images is a metered storage operation, so only boards
   // that show uploaded images look for them.
   const hasImages =
     uploadedImages(boardId, await store.getObjects(boardId)).size > 0;
   await store.deleteBoard(boardId);
   broadcast(boardId, { t: 'deleted' });
-  if (hasImages && !blobWritesPaused())
+  if (hasImages)
     await deleteImages(boardId).catch((error: unknown) =>
       request.log.error(error, 'Could not delete board images'),
     );
@@ -1578,7 +1578,7 @@ app.post('/api/boards/:boardId/duplicate', async (request, reply) => {
     ownerFirstBoard: owned === 0,
   };
   const sourceObjects = await store.getObjects(boardId);
-  if (blobWritesPaused() && uploadedImages(boardId, sourceObjects).size)
+  if (uploadsPaused() && uploadedImages(boardId, sourceObjects).size)
     return apiError(
       reply,
       503,
@@ -1604,7 +1604,7 @@ app.post('/api/boards/:boardId/images', async (request, reply) => {
       reply,
       'Adding images is a Premium feature. Upgrade to add images to your boards.',
     );
-  if (blobWritesPaused()) return apiError(reply, 503, UPLOADS_PAUSED_MESSAGE);
+  if (uploadsPaused()) return apiError(reply, 503, UPLOADS_PAUSED_MESSAGE);
   const bytes = request.body;
   const type = Buffer.isBuffer(bytes) ? sniffImage(bytes) : undefined;
   if (!type) return apiError(reply, 415, 'Choose a PNG, JPEG, or WebP image.');

@@ -10,12 +10,14 @@
     "db:migrate": "node --import tsx scripts/migrate.ts",
     "db:import-redis": "node --import tsx scripts/import-redis.ts",
     "paypal:webhook": "node --import tsx scripts/paypal-webhook.ts",
-    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts"
+    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts",
+    "images:copy-to-r2": "node --import tsx scripts/copy-images-to-r2.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@vercel/blob": "^2.8.2",
     "@vercel/functions": "^3.10.1",
+    "aws4fetch": "^1.0.20",
     "dotenv": "^16.6.1",
     "fastify": "^5.12.5",
     "ioredis": "^5.11.1",

@@ -2,14 +2,18 @@ import { mkdir, readFile, rm, writeFile, cp } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { copy, del, get, list, put } from '@vercel/blob';
+import { AwsClient } from 'aws4fetch';
 import { config } from './config.js';
 import type { BoardObject } from './models.js';
 
 /**
- * Board images live in a private Vercel Blob store under `boards/{boardId}/`.
- * Boards refer to them by an app path, `/api/boards/{boardId}/images/{name}`,
- * which only the board's members can open. Without a Blob token (local
- * development) they are written to `data/images` instead.
+ * Board images live in a private Cloudflare R2 bucket under
+ * `boards/{boardId}/`. Images uploaded before R2 stay in the private Vercel
+ * Blob store, under the same names, and are read from there when R2 does not
+ * have them; nothing is moved or deleted from Blob. Boards refer to images by
+ * an app path, `/api/boards/{boardId}/images/{name}`, which only the board's
+ * members can open, so where the bytes live never shows on a board. Without
+ * either store (local development) they are written to `data/images`.
  */
 
 const TYPES = {
@@ -33,12 +37,13 @@ const PATH =
 /**
  * Vercel Blob's free monthly allowance of writes (put, copy, list, delete)
  * ran out in December 2026, used up by another site on the same account.
- * Until it resets, nothing that writes to Blob runs; showing images is a read
- * and keeps working. The pause lifts on its own at this time.
+ * Until it resets, nothing writes to Blob; reading images keeps working.
+ * With R2 set up, uploads go there and nothing pauses.
  */
 const WRITES_PAUSED_UNTIL = Date.parse('2027-01-01T08:00:00Z');
-export const blobWritesPaused = () =>
+const blobWritesPaused = () =>
   config.blobEnabled && Date.now() < WRITES_PAUSED_UNTIL;
+export const uploadsPaused = () => !config.r2 && blobWritesPaused();
 export const UPLOADS_PAUSED_MESSAGE =
   'Adding new images is paused until 1 January for maintenance. Images already on your boards still show.';
 
@@ -61,8 +66,70 @@ export function sniffImage(bytes: Buffer): ImageType | undefined {
 }
 
 function storageAvailable() {
-  if (config.blobEnabled || !process.env.VERCEL) return;
+  if (config.r2 || config.blobEnabled || !process.env.VERCEL) return;
   throw new Error('Image storage is not configured.');
+}
+
+// ---- Cloudflare R2, through its S3-compatible API ----
+
+let r2Client: AwsClient | undefined;
+function r2(key: string, init: RequestInit = {}, query = '') {
+  const r2 = config.r2!;
+  r2Client ??= new AwsClient({
+    accessKeyId: r2.accessKeyId,
+    secretAccessKey: r2.secretAccessKey,
+    service: 's3',
+    region: 'auto',
+  });
+  const path = key.split('/').map(encodeURIComponent).join('/');
+  return r2Client.fetch(`${r2.endpoint}/${path}${query}`, {
+    ...init,
+    signal: AbortSignal.timeout(15_000),
+  });
+}
+
+async function r2Put(key: string, bytes: Buffer, type: ImageType) {
+  const response = await r2(key, {
+    method: 'PUT',
+    body: new Uint8Array(bytes),
+    headers: { 'Content-Type': type },
+  });
+  if (!response.ok)
+    throw new Error(`R2 did not store ${key} (${response.status})`);
+}
+
+async function r2Get(key: string) {
+  const response = await r2(key);
+  if (response.status === 404) return;
+  if (!response.ok)
+    throw new Error(`R2 did not return ${key} (${response.status})`);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+/** Every key under `prefix`, a page of up to 1,000 at a time. */
+async function r2Keys(prefix: string) {
+  const keys: string[] = [];
+  let token: string | undefined;
+  do {
+    const query = new URLSearchParams({ 'list-type': '2', prefix });
+    if (token) query.set('continuation-token', token);
+    const response = await r2('', {}, `?${query}`);
+    if (!response.ok)
+      throw new Error(`R2 did not list ${prefix} (${response.status})`);
+    const xml = await response.text();
+    for (const [, key] of xml.matchAll(/<Key>([^<]+)<\/Key>/g))
+      keys.push(key!.replace(/&amp;/g, '&'));
+    token = /<IsTruncated>true<\/IsTruncated>/.test(xml)
+      ? /<NextContinuationToken>([^<]+)</.exec(xml)?.[1]
+      : undefined;
+  } while (token);
+  return keys;
+}
+
+async function blobGet(boardId: string, name: string) {
+  const result = await get(blobPath(boardId, name), { access: 'private' });
+  if (!result || result.statusCode !== 200) return;
+  return Buffer.from(await new Response(result.stream).arrayBuffer());
 }
 
 export async function saveImage(
@@ -72,7 +139,8 @@ export async function saveImage(
 ) {
   storageAvailable();
   const name = `${randomUUID()}.${TYPES[type]}`;
-  if (config.blobEnabled)
+  if (config.r2) await r2Put(blobPath(boardId, name), bytes, type);
+  else if (config.blobEnabled)
     await put(blobPath(boardId, name), bytes, {
       access: 'private',
       contentType: type,
@@ -88,13 +156,12 @@ export async function saveImage(
 export async function readImage(boardId: string, name: string) {
   if (!IMAGE_NAME.test(name)) return;
   const contentType = CONTENT_TYPES[name.split('.').pop()!]!;
-  if (config.blobEnabled) {
-    const result = await get(blobPath(boardId, name), { access: 'private' });
-    if (!result || result.statusCode !== 200) return;
-    return {
-      contentType,
-      body: Buffer.from(await new Response(result.stream).arrayBuffer()),
-    };
+  if (config.r2 || config.blobEnabled) {
+    // New images are in R2; ones uploaded before it are still in Blob.
+    const body =
+      (config.r2 ? await r2Get(blobPath(boardId, name)) : undefined) ??
+      (config.blobEnabled ? await blobGet(boardId, name) : undefined);
+    return body && { contentType, body };
   }
   try {
     return {
@@ -104,6 +171,24 @@ export async function readImage(boardId: string, name: string) {
   } catch {
     return;
   }
+}
+
+/**
+ * Copies one older image from Blob into R2, leaving the Blob copy in place.
+ * Used once by scripts/copy-images-to-r2.ts; safe to run again.
+ */
+export async function copyBlobImageToR2(boardId: string, name: string) {
+  if (!config.r2 || !config.blobEnabled || !IMAGE_NAME.test(name))
+    return 'skipped';
+  if (await r2Get(blobPath(boardId, name))) return 'already in R2';
+  const body = await blobGet(boardId, name);
+  if (!body) return 'not in Blob';
+  await r2Put(
+    blobPath(boardId, name),
+    body,
+    CONTENT_TYPES[name.split('.').pop()!]!,
+  );
+  return 'copied';
 }
 
 /**
@@ -128,7 +213,21 @@ export async function copyImages(
   const names = uploadedImages(fromBoard, objects);
   if (names.size) {
     storageAvailable();
-    if (config.blobEnabled)
+    if (config.r2)
+      // The copy goes to R2 wherever the original lives, so duplicating a
+      // board with older images moves those copies out of Blob too.
+      await Promise.all(
+        [...names].map(async (name) => {
+          const image = await readImage(fromBoard, name);
+          if (image)
+            await r2Put(
+              blobPath(toBoard, name),
+              image.body,
+              image.contentType,
+            );
+        }),
+      );
+    else if (config.blobEnabled)
       await Promise.all(
         [...names].map((name) =>
           copy(blobPath(fromBoard, name), blobPath(toBoard, name), {
@@ -152,11 +251,19 @@ export async function copyImages(
 }
 
 export async function deleteImages(boardId: string) {
-  if (!config.blobEnabled) {
+  if (!config.r2 && !config.blobEnabled) {
     if (!process.env.VERCEL)
       await rm(resolve(localRoot, boardId), { recursive: true, force: true });
     return;
   }
+  if (config.r2)
+    for (const key of await r2Keys(`boards/${boardId}/`)) {
+      const response = await r2(key, { method: 'DELETE' });
+      if (!response.ok && response.status !== 404)
+        throw new Error(`R2 did not delete ${key} (${response.status})`);
+    }
+  // Older images in Blob go too, once Blob takes writes again.
+  if (!config.blobEnabled || blobWritesPaused()) return;
   let cursor: string | undefined;
   do {
     const page = await list({
