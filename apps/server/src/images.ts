@@ -30,6 +30,18 @@ export const IMAGE_NAME = /^[0-9a-f-]{36}\.(?:png|jpg|webp)$/;
 const PATH =
   /^\/api\/boards\/([A-Za-z0-9_-]{1,64})\/images\/([0-9a-f-]{36}\.(?:png|jpg|webp))$/;
 
+/**
+ * Vercel Blob's free monthly allowance of writes (put, copy, list, delete)
+ * ran out in December 2026, used up by another site on the same account.
+ * Until it resets, nothing that writes to Blob runs; showing images is a read
+ * and keeps working. The pause lifts on its own at this time.
+ */
+const WRITES_PAUSED_UNTIL = Date.parse('2027-01-01T08:00:00Z');
+export const blobWritesPaused = () =>
+  config.blobEnabled && Date.now() < WRITES_PAUSED_UNTIL;
+export const UPLOADS_PAUSED_MESSAGE =
+  'Adding new images is paused until 1 January for maintenance. Images already on your boards still show.';
+
 const localRoot = resolve(process.cwd(), 'data/images');
 const blobPath = (boardId: string, name: string) => `boards/${boardId}/${name}`;
 export const imageSrc = (boardId: string, name: string) =>
@@ -98,16 +110,22 @@ export async function readImage(boardId: string, name: string) {
  * Gives a duplicated board its own copies of the source board's images, so
  * deleting either board leaves the other intact.
  */
+/** The names of the images uploaded to this board that its objects show. */
+export function uploadedImages(boardId: string, objects: BoardObject[]) {
+  const names = new Set<string>();
+  for (const object of objects) {
+    const match = object.src && PATH.exec(object.src);
+    if (match?.[1] === boardId) names.add(match[2]!);
+  }
+  return names;
+}
+
 export async function copyImages(
   fromBoard: string,
   toBoard: string,
   objects: BoardObject[],
 ) {
-  const names = new Set<string>();
-  for (const object of objects) {
-    const match = object.src && PATH.exec(object.src);
-    if (match?.[1] === fromBoard) names.add(match[2]!);
-  }
+  const names = uploadedImages(fromBoard, objects);
   if (names.size) {
     storageAvailable();
     if (config.blobEnabled)

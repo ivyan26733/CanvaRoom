@@ -84,12 +84,15 @@ import {
   validSessionToken,
 } from './sfu.js';
 import {
+  blobWritesPaused,
   copyImages,
   deleteImages,
   MAX_IMAGE_BYTES,
   readImage,
   saveImage,
   sniffImage,
+  uploadedImages,
+  UPLOADS_PAUSED_MESSAGE,
 } from './images.js';
 import {
   applyPayment,
@@ -1534,11 +1537,16 @@ app.delete('/api/boards/:boardId', async (request, reply) => {
   if (!access) return apiError(reply, 404, 'Board not found.');
   if (access.role !== 'owner')
     return apiError(reply, 403, 'Only the board owner can delete this board.');
+  // Listing a board's images is a paid-for Blob operation, so only boards
+  // that show uploaded images look for them.
+  const hasImages =
+    uploadedImages(boardId, await store.getObjects(boardId)).size > 0;
   await store.deleteBoard(boardId);
   broadcast(boardId, { t: 'deleted' });
-  await deleteImages(boardId).catch((error: unknown) =>
-    request.log.error(error, 'Could not delete board images'),
-  );
+  if (hasImages && !blobWritesPaused())
+    await deleteImages(boardId).catch((error: unknown) =>
+      request.log.error(error, 'Could not delete board images'),
+    );
   return reply.code(204).send();
 });
 
@@ -1569,11 +1577,14 @@ app.post('/api/boards/:boardId/duplicate', async (request, reply) => {
     ...(user.plan ? { ownerPlan: user.plan } : {}),
     ownerFirstBoard: owned === 0,
   };
-  const objects = await copyImages(
-    boardId,
-    duplicate.id,
-    await store.getObjects(boardId),
-  );
+  const sourceObjects = await store.getObjects(boardId);
+  if (blobWritesPaused() && uploadedImages(boardId, sourceObjects).size)
+    return apiError(
+      reply,
+      503,
+      'Boards with uploaded images can’t be duplicated until 1 January, while image storage is paused for maintenance.',
+    );
+  const objects = await copyImages(boardId, duplicate.id, sourceObjects);
   await store.createBoard(duplicate, objects);
   return reply.code(201).send(publicBoard(duplicate, 'owner'));
 });
@@ -1593,6 +1604,7 @@ app.post('/api/boards/:boardId/images', async (request, reply) => {
       reply,
       'Adding images is a Premium feature. Upgrade to add images to your boards.',
     );
+  if (blobWritesPaused()) return apiError(reply, 503, UPLOADS_PAUSED_MESSAGE);
   const bytes = request.body;
   const type = Buffer.isBuffer(bytes) ? sniffImage(bytes) : undefined;
   if (!type) return apiError(reply, 415, 'Choose a PNG, JPEG, or WebP image.');
