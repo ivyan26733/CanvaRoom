@@ -36,6 +36,7 @@ import type {
   PremiumReminder,
   RefundResult,
   Plan,
+  Subscription,
   Presence,
   SessionRecord,
   Snapshot,
@@ -143,6 +144,7 @@ export interface Store {
     packId: string,
     installed: boolean,
   ): Promise<void>;
+  /** Saves a new order; one already saved under its ID is left as it is. */
   createPayment(payment: Payment): Promise<void>;
   getPayment(orderId: string): Promise<Payment | undefined>;
   /**
@@ -214,6 +216,27 @@ export interface Store {
   expireOrder(orderId: string, reason: string): Promise<boolean>;
   /** Deletes orders expired more than `days` ago; returns how many. */
   purgeExpiredOrders(days: number): Promise<number>;
+  /** Saves a new auto-renewing subscription. */
+  createSubscription(subscription: Subscription): Promise<void>;
+  getSubscription(id: string): Promise<Subscription | undefined>;
+  /** The account's subscriptions, newest first. */
+  listSubscriptions(userId: string): Promise<Subscription[]>;
+  /** Changes a subscription's status or dates; returns it as it is now. */
+  updateSubscription(
+    id: string,
+    changes: Partial<
+      Pick<
+        Subscription,
+        'status' | 'activatedAt' | 'cancelledAt' | 'lastChargedAt'
+      >
+    >,
+  ): Promise<Subscription | undefined>;
+  /**
+   * The provider's billing plan made for a plan at a price, so each price
+   * is set up with Razorpay or PayPal only once. `key` names all four.
+   */
+  getProviderPlan(key: string): Promise<string | undefined>;
+  saveProviderPlan(key: string, providerPlanId: string): Promise<void>;
 }
 
 /** The oldest of an owner's boards, given each board's owner and creation. */
@@ -784,10 +807,12 @@ export class RedisStore implements Store {
   }
 
   async createPayment(payment: Payment) {
-    await this.redis.set(
+    const saved = await this.redis.set(
       keys.payment(payment.orderId),
       JSON.stringify(payment),
+      'NX',
     );
+    if (!saved) return;
     await this.redis.set(
       keys.openOrder(payment.userId),
       payment.orderId,
@@ -881,6 +906,29 @@ export class RedisStore implements Store {
   async purgeExpiredOrders() {
     return 0;
   }
+
+  // Auto-renew needs Postgres, which can find a subscription's charges.
+  async createSubscription() {
+    throw new Error('Auto-renew needs Postgres.');
+  }
+
+  async getSubscription(): Promise<Subscription | undefined> {
+    return undefined;
+  }
+
+  async listSubscriptions(): Promise<Subscription[]> {
+    return [];
+  }
+
+  async updateSubscription(): Promise<Subscription | undefined> {
+    return undefined;
+  }
+
+  async getProviderPlan(): Promise<string | undefined> {
+    return undefined;
+  }
+
+  async saveProviderPlan() {}
 }
 
 type MemoryBoard = {
@@ -904,6 +952,8 @@ export class MemoryStore implements Store {
     { userId: string; expiresAt: number }
   >();
   private payments = new Map<string, Payment>();
+  private subscriptions = new Map<string, Subscription>();
+  private providerPlans = new Map<string, string>();
   private checkoutReminderClaims = new Set<string>();
   private checkoutReminded = new Set<string>();
   private library = new Map<string, Set<string>>();
@@ -1260,7 +1310,8 @@ export class MemoryStore implements Store {
   }
 
   async createPayment(payment: Payment) {
-    this.payments.set(payment.orderId, payment);
+    if (!this.payments.has(payment.orderId))
+      this.payments.set(payment.orderId, payment);
   }
 
   async getPayment(orderId: string) {
@@ -1487,6 +1538,44 @@ export class MemoryStore implements Store {
         purged++;
       }
     return purged;
+  }
+
+  async createSubscription(subscription: Subscription) {
+    this.subscriptions.set(subscription.id, subscription);
+  }
+
+  async getSubscription(id: string) {
+    return this.subscriptions.get(id);
+  }
+
+  async listSubscriptions(userId: string) {
+    return [...this.subscriptions.values()]
+      .filter((item) => item.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async updateSubscription(
+    id: string,
+    changes: Partial<
+      Pick<
+        Subscription,
+        'status' | 'activatedAt' | 'cancelledAt' | 'lastChargedAt'
+      >
+    >,
+  ) {
+    const current = this.subscriptions.get(id);
+    if (!current) return;
+    const next = { ...current, ...changes };
+    this.subscriptions.set(id, next);
+    return next;
+  }
+
+  async getProviderPlan(key: string) {
+    return this.providerPlans.get(key);
+  }
+
+  async saveProviderPlan(key: string, providerPlanId: string) {
+    this.providerPlans.set(key, providerPlanId);
   }
 }
 

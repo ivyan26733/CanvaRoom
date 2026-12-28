@@ -440,10 +440,21 @@ export type PremiumReminderMail = {
   name: string;
   paidUntil: string;
   appUrl: string;
+  /** Set when Premium renews automatically: what will be charged. */
+  renewal?: {
+    amount: number;
+    currency: string;
+    provider: 'Razorpay' | 'PayPal';
+  };
 };
 
-/** The heads-up a few days before Premium ends, as subject, HTML and text. */
+/**
+ * The heads-up a few days before Premium ends, as subject, HTML and text.
+ * When Premium renews automatically it says what will be charged, and how to
+ * stop it, instead.
+ */
 export function premiumReminderEmail(reminder: PremiumReminderMail) {
+  if (reminder.renewal) return renewalNoticeEmail(reminder, reminder.renewal);
   const until = longDate(reminder.paidUntil);
   const renew = `${reminder.appUrl}/#pricing`;
   const subject = `⏳ Your CanvaRoom Premium ends on ${until}`;
@@ -479,6 +490,49 @@ ${doodleCard(
 <p style="margin:0 0 14px">Keep unlimited boards, people, exports, images and recording for 3, 6 or 12 months:</p>
 ${button(renew, 'Renew Premium →')}
 ${thoughtBlock(reminder.paidUntil)}
+<p style="margin:0 0 22px">Any question? Just reply to this email or write to <a href="mailto:${SUPPORT_EMAIL}" style="color:${ACCENT}">${SUPPORT_EMAIL}</a>.</p>
+<p style="margin:0 0 6px">Thank you for drawing with us,<br><strong>The CanvaRoom team</strong></p>`,
+  );
+  return { subject, html, text };
+}
+
+/** The notice before an automatic renewal charges. */
+function renewalNoticeEmail(
+  reminder: PremiumReminderMail,
+  renewal: NonNullable<PremiumReminderMail['renewal']>,
+) {
+  const until = longDate(reminder.paidUntil);
+  const price = new Intl.NumberFormat(
+    renewal.currency === 'INR' ? 'en-IN' : 'en-US',
+    { style: 'currency', currency: renewal.currency },
+  ).format(renewal.amount / 100);
+  const profile = `${reminder.appUrl}/profile`;
+  const subject = `🔁 Your CanvaRoom Premium renews around ${until}`;
+  const text = `Hi ${reminder.name},
+
+A small heads-up: your CanvaRoom Premium renews automatically around ${until}. ${renewal.provider} will charge ${price} ${renewal.currency}, the same plan you chose, and the new time starts after your current end date.
+
+You don't need to do anything. If you'd rather not renew, turn off auto-renew on your profile before then: ${profile}
+Turning it off keeps all the Premium time you've already paid for.
+
+Any question? Just reply to this email or write to ${SUPPORT_EMAIL}.
+
+Thank you for drawing with us,
+The CanvaRoom team`;
+  const html = frame(
+    `Premium renews around ${until} for ${price}. Nothing to do.`,
+    `${doodles(['🔁', '🎨', '📌'])}
+<p style="margin:0 0 6px;font-size:24px;font-weight:800;letter-spacing:-0.5px">Your Premium renews around ${escapeHtml(until)}</p>
+<p style="margin:0 0 18px">Hi ${escapeHtml(reminder.name)}, a small heads-up before your Premium renews. Thank you for drawing and teaching with us.</p>
+${doodleCard(
+  `<p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;color:${MUTED}">Good to know</p>
+<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px">
+<tr><td style="padding:4px 10px 4px 0;vertical-align:top">💳</td><td style="padding:4px 0">${escapeHtml(renewal.provider)} will charge <strong>${escapeHtml(price)} ${escapeHtml(renewal.currency)}</strong>, the same plan you chose.</td></tr>
+<tr><td style="padding:4px 10px 4px 0;vertical-align:top">➕</td><td style="padding:4px 0">The new time starts <strong>after ${escapeHtml(until)}</strong>, so you don’t lose a day.</td></tr>
+<tr><td style="padding:4px 10px 4px 0;vertical-align:top">✋</td><td style="padding:4px 0">Rather not renew? Turn off auto-renew on your profile. You keep the time you’ve paid for.</td></tr>
+</table>`,
+)}
+${button(profile, 'Manage auto-renew →')}
 <p style="margin:0 0 22px">Any question? Just reply to this email or write to <a href="mailto:${SUPPORT_EMAIL}" style="color:${ACCENT}">${SUPPORT_EMAIL}</a>.</p>
 <p style="margin:0 0 6px">Thank you for drawing with us,<br><strong>The CanvaRoom team</strong></p>`,
   );

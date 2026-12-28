@@ -71,6 +71,9 @@ const environmentSchema = z.object({
   PAYPAL_WEBHOOK_ID: z.string().optional(),
   // PayPal's API, replaceable with a local stand-in in tests.
   PAYPAL_API_URL: z.url().optional(),
+  // Auto-renew, per provider: "razorpay,paypal", either, or empty for off.
+  // Razorpay needs Subscriptions switched on for the account first.
+  AUTO_RENEW_PROVIDERS: z.string().optional(),
   // Days a one-month order from before the 3/6/12-month plans still buys.
   // The plans themselves are in src/plans.ts.
   BILLING_PASS_DAYS: z.coerce.number().int().min(1).max(366).default(30),
@@ -163,6 +166,12 @@ export const config = {
       ? { keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET }
       : undefined,
   paypal: paypalConfig(),
+  autoRenewProviders: new Set(
+    (env.AUTO_RENEW_PROVIDERS ?? '')
+      .split(',')
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => item === 'razorpay' || item === 'paypal'),
+  ),
   usdBankTransfer,
   usdBankTransferPreviewOnly: env.USD_BANK_TRANSFER_PREVIEW_ONLY === 'true',
   razorpayWebhookSecret: env.RAZORPAY_WEBHOOK_SECRET?.trim() || undefined,

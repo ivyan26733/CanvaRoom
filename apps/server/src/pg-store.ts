@@ -33,6 +33,7 @@ import type {
   RefundResult,
   SessionRecord,
   Snapshot,
+  Subscription,
 } from './models.js';
 import { classifyPoor, type BoardMetricRow } from './perf.js';
 import type { BoardListItem, LiveStore, Store } from './store.js';
@@ -287,6 +288,38 @@ const missingTable = (error: unknown) =>
 /** Postgres's "undefined column": the database isn't migrated yet. */
 const missingColumn = (error: unknown) =>
   (error as { code?: string } | null)?.code === '42703';
+
+type SubscriptionRow = {
+  id: string;
+  provider: PaymentProvider;
+  user_id: string;
+  plan: string;
+  months: number;
+  days: number;
+  amount: number;
+  currency: string;
+  status: Subscription['status'];
+  created_at: Date;
+  activated_at: Date | null;
+  cancelled_at: Date | null;
+  last_charged_at: Date | null;
+};
+
+const toSubscription = (row: SubscriptionRow): Subscription => ({
+  id: row.id,
+  provider: row.provider,
+  userId: row.user_id,
+  plan: row.plan,
+  months: row.months,
+  days: row.days,
+  amount: row.amount,
+  currency: row.currency,
+  status: row.status,
+  createdAt: iso(row.created_at),
+  ...(row.activated_at ? { activatedAt: iso(row.activated_at) } : {}),
+  ...(row.cancelled_at ? { cancelledAt: iso(row.cancelled_at) } : {}),
+  ...(row.last_charged_at ? { lastChargedAt: iso(row.last_charged_at) } : {}),
+});
 
 const toPayment = (row: PaymentRow): Payment => ({
   orderId: row.order_id,
@@ -913,17 +946,20 @@ export class PostgresStore implements Store {
     const attempts: [string, unknown[]][] = [
       [
         `INSERT INTO payments (order_id, user_id, amount, currency, status, created_at, plan, months, days, provider)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (order_id) DO NOTHING`,
         [...values, ...plan, providerOf(payment)],
       ],
       [
         `INSERT INTO payments (order_id, user_id, amount, currency, status, created_at, plan, months, days)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (order_id) DO NOTHING`,
         [...values, ...plan],
       ],
       [
         `INSERT INTO payments (order_id, user_id, amount, currency, status, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (order_id) DO NOTHING`,
         values,
       ],
     ];
@@ -1953,6 +1989,90 @@ export class PostgresStore implements Store {
       [days],
     );
     return rowCount ?? 0;
+  }
+
+  async createSubscription(subscription: Subscription) {
+    await this.pool.query(
+      `INSERT INTO subscriptions
+         (id, provider, user_id, plan, months, days, amount, currency, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        subscription.id,
+        subscription.provider,
+        subscription.userId,
+        subscription.plan,
+        subscription.months,
+        subscription.days,
+        subscription.amount,
+        subscription.currency,
+        subscription.status,
+        subscription.createdAt,
+      ],
+    );
+  }
+
+  async getSubscription(id: string) {
+    const { rows } = await this.pool.query<SubscriptionRow>(
+      `SELECT * FROM subscriptions WHERE id = $1`,
+      [id],
+    );
+    return rows[0] && toSubscription(rows[0]);
+  }
+
+  async listSubscriptions(userId: string) {
+    const { rows } = await this.pool.query<SubscriptionRow>(
+      `SELECT * FROM subscriptions WHERE user_id = $1
+        ORDER BY created_at DESC LIMIT 20`,
+      [userId],
+    );
+    return rows.map(toSubscription);
+  }
+
+  async updateSubscription(
+    id: string,
+    changes: Partial<
+      Pick<
+        Subscription,
+        'status' | 'activatedAt' | 'cancelledAt' | 'lastChargedAt'
+      >
+    >,
+  ) {
+    // Dates only ever move forward from unset, so a late, repeated event
+    // can't wind them back.
+    const { rows } = await this.pool.query<SubscriptionRow>(
+      `UPDATE subscriptions
+          SET status = coalesce($2, status),
+              activated_at = coalesce(activated_at, $3),
+              cancelled_at = coalesce(cancelled_at, $4),
+              last_charged_at = greatest(last_charged_at, $5)
+        WHERE id = $1
+        RETURNING *`,
+      [
+        id,
+        changes.status ?? null,
+        changes.activatedAt ?? null,
+        changes.cancelledAt ?? null,
+        changes.lastChargedAt ?? null,
+      ],
+    );
+    return rows[0] && toSubscription(rows[0]);
+  }
+
+  async getProviderPlan(key: string) {
+    const { rows } = await this.pool.query<{ provider_plan_id: string }>(
+      `SELECT provider_plan_id FROM subscription_plans WHERE key = $1`,
+      [key],
+    );
+    return rows[0]?.provider_plan_id;
+  }
+
+  async saveProviderPlan(key: string, providerPlanId: string) {
+    await this.pool.query(
+      `INSERT INTO subscription_plans (key, provider_plan_id) VALUES ($1, $2)
+       ON CONFLICT (key) DO NOTHING`,
+      [key, providerPlanId],
+    );
   }
 
   async recordAccountActivity(userId: string) {

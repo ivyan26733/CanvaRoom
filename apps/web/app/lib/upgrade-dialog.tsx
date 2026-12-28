@@ -27,6 +27,9 @@ type Billing = {
   bankTransferAvailable: boolean;
   plans: Plan[];
   paypal?: { clientId: string; mode: 'sandbox' | 'live' };
+  /** Offered where the provider takes subscriptions: how often each plan
+   * renews, and whether this account renews automatically already. */
+  autoRenew?: { cycles: Record<PlanId, string>; renewing: boolean } | null;
 };
 
 type BankTransferDetails = {
@@ -67,6 +70,25 @@ type Order = {
 };
 
 type PayPalOrder = { provider: 'paypal'; order_id: string };
+
+/** An auto-renewing subscription for checkout to open. */
+type SubscriptionStart = {
+  provider: 'razorpay' | 'paypal';
+  subscription_id: string;
+  amount: number;
+  currency: string;
+  name: string;
+  key_id?: string;
+};
+
+type RazorpaySubscriptionSuccess = {
+  razorpay_payment_id: string;
+  razorpay_subscription_id: string;
+  razorpay_signature: string;
+};
+
+/** What confirming a payment returns: when Premium ends, or that it's on its way. */
+type Confirmed = { paidUntil?: string; pending?: boolean };
 
 type AlreadyPaid = { already_paid: true; paidUntil?: string };
 
@@ -127,29 +149,45 @@ declare global {
     paypal?: {
       Buttons(options: Record<string, unknown>): PayPalButtons;
     };
+    paypalSubscriptions?: {
+      Buttons(options: Record<string, unknown>): PayPalButtons;
+    };
   }
 }
 
-let paypalScript: { clientId: string; ready: Promise<void> } | undefined;
+type PayPalMode = 'capture' | 'subscription';
 
-/** Loads PayPal's buttons, in dollars, only when the dialog offers PayPal. */
-function loadPayPal(clientId: string) {
-  if (paypalScript?.clientId === clientId) return paypalScript.ready;
+const paypalScripts: Partial<
+  Record<PayPalMode, { clientId: string; ready: Promise<void> }>
+> = {};
+
+/**
+ * Loads PayPal's buttons, in dollars, only when the dialog offers PayPal.
+ * One-time payments and subscriptions need separate copies of the script,
+ * so subscriptions load under their own name (`window.paypalSubscriptions`).
+ */
+function loadPayPal(clientId: string, mode: PayPalMode = 'capture') {
+  const loaded = paypalScripts[mode];
+  if (loaded?.clientId === clientId) return loaded.ready;
   const ready = new Promise<void>((resolve, reject) => {
     const script = document.createElement('script');
     const query = new URLSearchParams({
       'client-id': clientId,
       currency: 'USD',
-      intent: 'capture',
       components: 'buttons',
       'enable-funding': 'card',
       'disable-funding': 'paylater',
+      ...(mode === 'subscription'
+        ? { intent: 'subscription', vault: 'true' }
+        : { intent: 'capture' }),
     });
     script.src = `https://www.paypal.com/sdk/js?${query}`;
+    if (mode === 'subscription')
+      script.dataset.namespace = 'paypalSubscriptions';
     script.async = true;
     script.onload = () => resolve();
     script.onerror = () => {
-      paypalScript = undefined;
+      delete paypalScripts[mode];
       script.remove();
       // PayPal answers a bad setup (such as an unknown client ID) with an
       // error message; read it so the dialog can say what went wrong.
@@ -169,7 +207,7 @@ function loadPayPal(clientId: string) {
     };
     document.head.appendChild(script);
   });
-  paypalScript = { clientId, ready };
+  paypalScripts[mode] = { clientId, ready };
   return ready;
 }
 
@@ -208,7 +246,9 @@ type Phase =
   | { step: 'idle'; message?: string; tone?: 'error' | 'info' }
   | { step: 'paying' }
   | { step: 'verifying' }
-  | { step: 'pending' }
+  /** Paid, but not applied yet: PayPal is reviewing it, or the first
+   * charge of a subscription hasn't reached us. */
+  | { step: 'pending'; reason: 'review' | 'renewal' }
   | { step: 'done'; until: string };
 
 export default function UpgradeDialog({
@@ -232,6 +272,8 @@ export default function UpgradeDialog({
   );
   const [bankTransferBusy, setBankTransferBusy] = useState(false);
   const [senderReference, setSenderReference] = useState('');
+  // Ticked by default where auto-renew is offered.
+  const [renew, setRenew] = useState(true);
   const state = planState(user);
   const plans = billing?.plans ?? null;
   const currency = billing?.currency ?? 'USD';
@@ -241,6 +283,11 @@ export default function UpgradeDialog({
     : undefined;
   const money = (amount: number) => formatMoney(amount, currency);
   const paypal = billing?.provider === 'paypal' ? billing.paypal : undefined;
+  const renewOffered = Boolean(
+    billing?.autoRenew && !billing.autoRenew.renewing,
+  );
+  const renewing = renewOffered && renew;
+  const cycle = pass ? billing?.autoRenew?.cycles[pass.id] : undefined;
 
   async function showBankTransfer() {
     if (!user || user.guest || !billing?.bankTransferAvailable) return;
@@ -346,19 +393,76 @@ export default function UpgradeDialog({
     [setUser],
   );
 
+  const verifySubscription = useCallback(
+    async (response: RazorpaySubscriptionSuccess) => {
+      setPhase({ step: 'verifying' });
+      try {
+        const result = await send<Confirmed>(
+          '/billing/verify-subscription',
+          'POST',
+          response,
+        );
+        if (result.pending) setPhase({ step: 'pending', reason: 'renewal' });
+        else await finish(result.paidUntil);
+      } catch (error) {
+        setPhase({
+          step: 'idle',
+          tone: 'error',
+          message: `${(error as Error).message} If money left your account, contact us with payment ID ${response.razorpay_payment_id}.`,
+        });
+      }
+    },
+    [finish],
+  );
+
   async function pay() {
     if (!user || user.guest) return;
     setPhase({ step: 'paying' });
     try {
       const [order] = await Promise.all([
-        send<Order | AlreadyPaid>('/billing/create-order', 'POST', {
-          plan: chosen,
-        }),
+        send<Order | AlreadyPaid | SubscriptionStart>(
+          '/billing/create-order',
+          'POST',
+          { plan: chosen, autoRenew: renewing },
+        ),
         loadCheckout(),
       ]);
       // An earlier payment that never reported back was found and applied.
       if ('already_paid' in order) {
         await finish(order.paidUntil);
+        return;
+      }
+      if ('subscription_id' in order) {
+        const checkout = new window.Razorpay!({
+          key: order.key_id,
+          subscription_id: order.subscription_id,
+          name: 'CanvaRoom',
+          description: `${order.name}, renews ${cycle ?? 'automatically'}`,
+          prefill: { name: user.name, email: user.email ?? '' },
+          theme: { color: '#ff4f1f' },
+          handler: (response: RazorpaySubscriptionSuccess) =>
+            void verifySubscription(response),
+          modal: {
+            ondismiss: () =>
+              setPhase((current) =>
+                current.step === 'paying'
+                  ? {
+                      step: 'idle',
+                      tone: 'info',
+                      message: 'Payment cancelled. You haven’t been charged.',
+                    }
+                  : current,
+              ),
+          },
+        });
+        checkout.on('payment.failed', (response) =>
+          setPhase({
+            step: 'idle',
+            tone: 'error',
+            message: `Payment failed: ${response.error?.description ?? 'please try again or use another method.'}`,
+          }),
+        );
+        checkout.open();
         return;
       }
       const checkout = new window.Razorpay!({
@@ -418,7 +522,9 @@ export default function UpgradeDialog({
         <p className="kicker">Payment received</p>
         <h2>Almost there</h2>
         <p className="modal-copy">
-          PayPal is reviewing your payment, which usually takes a few minutes.
+          {phase.reason === 'review'
+            ? 'PayPal is reviewing your payment, which usually takes a few minutes.'
+            : 'Auto-renew is set up, and the first payment is on its way to us. That usually takes a minute or two.'}{' '}
           Premium switches on by itself as soon as it clears, and we’ll email
           you a receipt. You don’t need to pay again.
         </p>
@@ -523,15 +629,47 @@ export default function UpgradeDialog({
           })}
         </div>
       )}
-      {pass && (
+      {pass && renewOffered && (
+        <label className="upgrade-renew">
+          <input
+            type="checkbox"
+            checked={renew}
+            disabled={busy}
+            onChange={(event) => setRenew(event.target.checked)}
+          />
+          <span>
+            <strong>Renew automatically</strong> {cycle ? `${cycle} ` : ''}at{' '}
+            {money(pass.amount)}, so Premium never lapses. Cancel any time from
+            your profile.
+          </span>
+        </label>
+      )}
+      {pass &&
+        (renewing ? (
+          <p className="upgrade-fine">
+            {money(pass.amount)} now, then {money(pass.amount)} {cycle}{' '}
+            {currency === 'INR'
+              ? 'by UPI AutoPay or card'
+              : 'through PayPal or a card'}{' '}
+            until you cancel. Each payment adds {planLength(pass)}. We’ll email
+            you a few days before each renewal. Cancelling keeps the time you’ve
+            paid for.
+          </p>
+        ) : (
+          <p className="upgrade-fine">
+            {currency === 'INR'
+              ? 'Paid once in rupees, by UPI, card or netbanking'
+              : paypal
+                ? 'Paid once in US dollars, with PayPal or a card'
+                : 'Paid once in US dollars'}
+            , with no automatic renewal. We’ll email you a few days before
+            Premium ends.
+          </p>
+        ))}
+      {pass && billing?.autoRenew?.renewing && (
         <p className="upgrade-fine">
-          {currency === 'INR'
-            ? 'Paid once in rupees, by UPI, card or netbanking'
-            : paypal
-              ? 'Paid once in US dollars, with PayPal or a card'
-              : 'Paid once in US dollars'}
-          , with no automatic renewal. We’ll email you a few days before Premium
-          ends.
+          Your Premium already renews automatically. This adds{' '}
+          {planLength(pass)} once, on top.
         </p>
       )}
       <ul className="upgrade-list">
@@ -559,7 +697,9 @@ export default function UpgradeDialog({
         <p className="upgrade-paypal-label">
           {phase.step === 'verifying'
             ? 'Confirming payment…'
-            : `Pay ${money(pass.amount)} for ${planLength(pass)}`}
+            : renewing
+              ? `Pay ${money(pass.amount)} and renew ${cycle ?? 'automatically'}`
+              : `Pay ${money(pass.amount)} for ${planLength(pass)}`}
         </p>
       ) : billing?.provider === 'razorpay' || !billing ? (
         <div className="modal-actions">
@@ -578,7 +718,9 @@ export default function UpgradeDialog({
                 : !available
                   ? 'Payments unavailable'
                   : pass
-                    ? `Pay ${money(pass.amount)} for ${planLength(pass)}`
+                    ? renewing
+                      ? `Pay ${money(pass.amount)} and renew ${cycle ?? 'automatically'}`
+                      : `Pay ${money(pass.amount)} for ${planLength(pass)}`
                     : 'Loading…'}
           </button>
         </div>
@@ -739,13 +881,17 @@ export default function UpgradeDialog({
         available &&
         bankTransfer?.request.status !== 'pending' && (
           <>
+            {/* Remounts when auto-renew is ticked or unticked: the two
+                kinds of PayPal button come from different scripts. */}
             <PayPalCheckout
+              key={renewing ? 'subscription' : 'capture'}
               clientId={paypal.clientId}
               plan={chosen}
+              subscribe={renewing}
               disabled={busy}
               onPaying={() => setPhase({ step: 'verifying' })}
               onPaid={(paidUntil) => void finish(paidUntil)}
-              onPending={() => setPhase({ step: 'pending' })}
+              onPending={(reason) => setPhase({ step: 'pending', reason })}
               onStop={(message, tone) =>
                 setPhase({ step: 'idle', message, tone })
               }
@@ -769,6 +915,7 @@ export default function UpgradeDialog({
 function PayPalCheckout({
   clientId,
   plan,
+  subscribe,
   disabled,
   onPaying,
   onPaid,
@@ -777,10 +924,12 @@ function PayPalCheckout({
 }: {
   clientId: string;
   plan: PlanId;
+  /** Auto-renew: PayPal's subscription buttons instead of a one-time order. */
+  subscribe: boolean;
   disabled: boolean;
   onPaying: () => void;
   onPaid: (paidUntil: string | undefined) => void;
-  onPending: () => void;
+  onPending: (reason: 'review' | 'renewal') => void;
   onStop: (message: string, tone: 'error' | 'info') => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
@@ -799,10 +948,62 @@ function PayPalCheckout({
     let settled = false;
     // The order the buttons are working on, for reporting what happens to it.
     let orderId = '';
-    loadPayPal(clientId)
+    const subscriptionButtons = {
+      style: {
+        layout: 'vertical',
+        shape: 'pill',
+        label: 'subscribe',
+        height: 44,
+      },
+      createSubscription: async () => {
+        const started = await send<SubscriptionStart | AlreadyPaid>(
+          '/billing/create-order',
+          'POST',
+          { plan: latest.current.plan, autoRenew: true },
+        );
+        if (!('subscription_id' in started))
+          throw new Error('Auto-renew isn’t available right now.');
+        return started.subscription_id;
+      },
+      onApprove: async (data: { subscriptionID: string }) => {
+        latest.current.onPaying();
+        try {
+          const result = await send<Confirmed>(
+            '/billing/paypal/subscription',
+            'POST',
+            { subscription_id: data.subscriptionID },
+          );
+          if (result.pending) latest.current.onPending('renewal');
+          else latest.current.onPaid(result.paidUntil);
+        } catch (error) {
+          latest.current.onStop(
+            `${(error as Error).message} If money left your account, contact us with PayPal subscription ${data.subscriptionID}.`,
+            'error',
+          );
+        }
+      },
+      onCancel: () =>
+        latest.current.onStop(
+          'Payment cancelled. You haven’t been charged.',
+          'info',
+        ),
+      onError: (error: unknown) =>
+        latest.current.onStop(
+          error instanceof ApiError
+            ? error.message
+            : 'PayPal ran into a problem. You haven’t been charged; please try again.',
+          'error',
+        ),
+    };
+    loadPayPal(clientId, subscribe ? 'subscription' : 'capture')
       .then(() => {
-        if (cancelled || !container.current || !window.paypal) return;
-        buttons = window.paypal.Buttons({
+        const sdk = subscribe ? window.paypalSubscriptions : window.paypal;
+        if (cancelled || !container.current || !sdk) return;
+        if (subscribe) {
+          buttons = sdk.Buttons(subscriptionButtons);
+          return buttons.render(container.current);
+        }
+        buttons = sdk.Buttons({
           style: {
             layout: 'vertical',
             shape: 'pill',
@@ -835,7 +1036,7 @@ function PayPalCheckout({
                 paidUntil?: string;
                 pending?: boolean;
               }>('/billing/paypal/capture', 'POST', { order_id: data.orderID });
-              if (result.pending) latest.current.onPending();
+              if (result.pending) latest.current.onPending('review');
               else latest.current.onPaid(result.paidUntil);
             } catch (error) {
               // PayPal can offer another way to pay on the same order.
@@ -882,7 +1083,7 @@ function PayPalCheckout({
       cancelled = true;
       void buttons?.close().catch(() => {});
     };
-  }, [clientId]);
+  }, [clientId, subscribe]);
 
   if (failed)
     return (

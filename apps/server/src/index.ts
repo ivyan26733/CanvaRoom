@@ -34,25 +34,42 @@ import {
 } from './boards.js';
 import {
   createOrder,
+  getRazorpayPayment,
+  getRazorpaySubscription,
   ORDER_ID,
   orderCapture,
   PAYMENT_ID,
   RazorpayError,
+  razorpaySubscriptionStatus,
+  SUBSCRIPTION_ID as RAZORPAY_SUBSCRIPTION_ID,
   validPaymentSignature,
+  validSubscriptionSignature,
   validWebhookSignature,
   webhookCapture,
   webhookFailure,
   webhookRefund,
+  webhookSubscription,
 } from './billing.js';
+import {
+  applySubscriptionCharge,
+  cancelSubscription,
+  noteSubscriptionStatus,
+  renewingSubscription,
+  startSubscription,
+} from './autorenew.js';
 import {
   captureOfOrder,
   capturePayPalOrder,
   createPayPalOrder,
   getPayPalOrder,
+  getPayPalSubscription,
   PAYPAL_ID,
   paypalAllowedFor,
   PayPalError,
+  payPalSubscriptionCharges,
+  payPalSubscriptionStatus,
   readPayPalEvent,
+  SUBSCRIPTION_ID as PAYPAL_SUBSCRIPTION_ID,
   verifyPayPalWebhook,
 } from './paypal.js';
 import {
@@ -118,6 +135,7 @@ import {
   PLAN_IDS,
   planById,
   plansFor,
+  RENEWAL_CYCLE,
   setPrices,
   termOfPlan,
   type PremiumPlan,
@@ -143,7 +161,9 @@ import type {
   CaptureResult,
   Operation,
   Page,
+  PaymentProvider,
   Snapshot,
+  Subscription,
   User,
 } from './models.js';
 
@@ -2080,6 +2100,16 @@ const currencyOf = (request: FastifyRequest, email?: string) =>
           request.headers['x-vercel-ip-country'] as string | undefined,
         );
 
+/**
+ * Whether checkout can offer auto-renew: switched on for the provider in
+ * AUTO_RENEW_PROVIDERS, and Postgres to keep the subscriptions. Razorpay's
+ * subscriptions are in rupees only.
+ */
+const autoRenewOffered = (provider: PaymentProvider, currency: string) =>
+  Boolean(adminStore) &&
+  config.autoRenewProviders.has(provider) &&
+  (provider === 'paypal' || currency === 'INR');
+
 app.get('/api/billing/plan', async (request) => {
   const user = await userFromRequest(request.raw).catch(() => undefined);
   const email = user && !user.guest ? user.email : undefined;
@@ -2097,6 +2127,21 @@ app.get('/api/billing/plan', async (request) => {
     provider: provider ?? null,
     bankTransferAvailable,
     plans: plansFor(currency),
+    // Offered (ticked by default) where this provider takes subscriptions,
+    // unless the account already renews automatically.
+    autoRenew:
+      provider && autoRenewOffered(provider, currency)
+        ? {
+            cycles: Object.fromEntries(
+              PLAN_IDS.map((id) => [id, RENEWAL_CYCLE[id].label[provider]]),
+            ),
+            renewing: Boolean(
+              user &&
+              !user.guest &&
+              (await renewingSubscription(store, user.id)),
+            ),
+          }
+        : null,
     // The client ID is public: PayPal's buttons load with it.
     ...(provider === 'paypal' && config.paypal
       ? {
@@ -2235,7 +2280,10 @@ app.post('/api/billing/create-order', async (request, reply) => {
   // A page loaded before the plans sends no plan; it gets the 3-month one,
   // which costs what that page showed.
   const body = z
-    .object({ plan: z.enum(PLAN_IDS).default('quarterly') })
+    .object({
+      plan: z.enum(PLAN_IDS).default('quarterly'),
+      autoRenew: z.boolean().default(false),
+    })
     .safeParse(request.body ?? {});
   if (!body.success) return apiError(reply, 400, 'Choose a plan.');
   const currency = currencyOf(request, user.email);
@@ -2254,6 +2302,13 @@ app.post('/api/billing/create-order', async (request, reply) => {
     'Checkout requested',
   );
   if (!provider) return apiError(reply, 503, 'Payments aren’t available yet.');
+  // Someone already renewing automatically buys any extra time once.
+  if (
+    body.data.autoRenew &&
+    autoRenewOffered(provider, currency) &&
+    !(await renewingSubscription(store, user.id))
+  )
+    return subscriptionCheckout(request, reply, user.id, provider, price);
   if (provider === 'paypal')
     return paypalCheckout(request, reply, user.id, price);
   const checkout = (order: {
@@ -2502,6 +2557,319 @@ async function paypalCheckout(
   }
 }
 
+/**
+ * Starts an auto-renewing subscription for checkout to open: Razorpay's
+ * window or PayPal's buttons take the first charge, the provider the rest.
+ */
+async function subscriptionCheckout(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  userId: string,
+  provider: PaymentProvider,
+  plan: PremiumPlan,
+) {
+  try {
+    const subscription = await startSubscription(store, provider, userId, plan);
+    trail(
+      request.log,
+      'subscription.created',
+      {
+        subscriptionId: subscription.id,
+        userId,
+        provider,
+        plan: plan.id,
+        amount: plan.amount,
+        currency: plan.currency,
+      },
+      'Auto-renew subscription created',
+    );
+    return {
+      provider,
+      subscription_id: subscription.id,
+      amount: plan.amount,
+      currency: plan.currency,
+      name: plan.name,
+      ...(provider === 'razorpay' ? { key_id: config.razorpay!.keyId } : {}),
+    };
+  } catch (error) {
+    trail(
+      request.log,
+      'subscription.create_failed',
+      { userId, provider, plan: plan.id, ...errorSummary(error) },
+      'Could not create an auto-renew subscription',
+      'error',
+    );
+    return apiError(
+      reply,
+      502,
+      'Auto-renew isn’t available right now. Untick “Renew automatically” to pay once.',
+      'auto_renew_unavailable',
+    );
+  }
+}
+
+/**
+ * Applies one charge of a subscription, from checkout or a webhook. A
+ * subscription we have no record of is logged and left alone.
+ */
+async function chargeSubscription(
+  subscriptionId: string,
+  charge: { paymentId: string; amount: number; currency: string },
+  source: Capture['source'],
+  log: FastifyRequest['log'],
+) {
+  const subscription = await store.getSubscription(subscriptionId);
+  const context = { subscriptionId, ...charge, source };
+  if (!subscription) {
+    trail(
+      log,
+      'subscription.unknown',
+      context,
+      'A charge arrived for a subscription we have no record of',
+      'error',
+    );
+    return undefined;
+  }
+  const result = await applySubscriptionCharge(
+    store,
+    subscription,
+    { ...charge, source },
+    (capture) => applyCapture(capture, log),
+  );
+  trail(
+    log,
+    'subscription.charged',
+    { ...context, userId: subscription.userId, outcome: result.outcome },
+    'Auto-renew charge received',
+  );
+  return { subscription, result };
+}
+
+/** Notes a subscription status a provider reported, if it is ours. */
+async function subscriptionStatus(
+  id: string,
+  status: Subscription['status'],
+  log: FastifyRequest['log'],
+) {
+  const subscription = await store.getSubscription(id);
+  if (subscription)
+    await noteSubscriptionStatus(store, subscription, status, log);
+}
+
+/** The buyer's own subscription, or undefined for anyone else's. */
+async function ownSubscription(userId: string, id: string) {
+  const subscription = await store.getSubscription(id);
+  return subscription?.userId === userId ? subscription : undefined;
+}
+
+// Razorpay's window calls back with the first charge of a subscription.
+app.post('/api/billing/verify-subscription', async (request, reply) => {
+  const user = await currentUser(request, reply);
+  if (!user) return;
+  const body = z
+    .object({
+      razorpay_subscription_id: z.string().regex(RAZORPAY_SUBSCRIPTION_ID),
+      razorpay_payment_id: z.string().regex(PAYMENT_ID),
+      razorpay_signature: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .safeParse(request.body);
+  if (!body.success)
+    return apiError(reply, 400, 'The payment details are incomplete.');
+  if (!(await allow(reply, `verify:${user.id}`, 30, 3600))) return;
+  const {
+    razorpay_subscription_id: subscriptionId,
+    razorpay_payment_id: paymentId,
+    razorpay_signature: signature,
+  } = body.data;
+  const context = { subscriptionId, paymentId, userId: user.id };
+  trail(
+    request.log,
+    'verify.received',
+    { ...context, provider: 'razorpay' },
+    'Razorpay checkout reported a subscription payment',
+  );
+  const subscription = await ownSubscription(user.id, subscriptionId);
+  if (!subscription || subscription.provider !== 'razorpay')
+    return apiError(reply, 400, 'We don’t recognise that payment.');
+  if (!validSubscriptionSignature(paymentId, subscriptionId, signature)) {
+    trail(
+      request.log,
+      'verify.bad_signature',
+      context,
+      'Razorpay subscription signature did not match',
+      'error',
+    );
+    return apiError(reply, 400, 'The payment could not be verified.');
+  }
+  // The signature proves the payment is for this subscription; Razorpay
+  // says how much it took, and whether it is captured yet.
+  const [payment, state] = await Promise.all([
+    getRazorpayPayment(paymentId),
+    getRazorpaySubscription(subscriptionId),
+  ]).catch((error: unknown) => {
+    trail(
+      request.log,
+      'subscription.charge_pending',
+      { ...context, ...errorSummary(error) },
+      'Could not read the subscription payment; the webhook will apply it',
+      'warn',
+    );
+    return [undefined, undefined] as const;
+  });
+  if (state)
+    await noteSubscriptionStatus(
+      store,
+      subscription,
+      razorpaySubscriptionStatus(state.status),
+      request.log,
+    );
+  if (payment?.status !== 'captured') {
+    trail(
+      request.log,
+      'subscription.charge_pending',
+      { ...context, status: payment?.status ?? 'unknown' },
+      'Subscription payment not captured yet; the webhook will apply it',
+    );
+    return { ok: true, pending: true };
+  }
+  const charged = await chargeSubscription(
+    subscriptionId,
+    { paymentId, amount: payment.amount, currency: payment.currency },
+    'checkout',
+    request.log,
+  );
+  return paymentReply(reply, user.id, charged!.result);
+});
+
+// PayPal's buttons call this once the buyer approves a subscription. PayPal
+// takes the first charge as it activates, usually within seconds; until it
+// shows, checkout says so and the webhook applies it.
+app.post('/api/billing/paypal/subscription', async (request, reply) => {
+  const user = await currentUser(request, reply);
+  if (!user) return;
+  const body = z
+    .object({ subscription_id: z.string().regex(PAYPAL_SUBSCRIPTION_ID) })
+    .safeParse(request.body);
+  if (!body.success)
+    return apiError(reply, 400, 'The payment details are incomplete.');
+  if (!(await allow(reply, `verify:${user.id}`, 30, 3600))) return;
+  const subscriptionId = body.data.subscription_id;
+  const context = { subscriptionId, userId: user.id, provider: 'paypal' };
+  trail(
+    request.log,
+    'verify.received',
+    context,
+    'PayPal subscription approved',
+  );
+  const subscription = await ownSubscription(user.id, subscriptionId);
+  if (!subscription || subscription.provider !== 'paypal')
+    return apiError(reply, 400, 'We don’t recognise that payment.');
+  try {
+    const state = await getPayPalSubscription(subscriptionId);
+    await noteSubscriptionStatus(
+      store,
+      subscription,
+      payPalSubscriptionStatus(state.status),
+      request.log,
+    );
+    // The first charge can take a moment to appear; look twice.
+    for (const wait of [0, 4000]) {
+      if (wait) await new Promise((done) => setTimeout(done, wait));
+      const [charge] = await payPalSubscriptionCharges(subscriptionId);
+      if (!charge) continue;
+      const charged = await chargeSubscription(
+        subscriptionId,
+        charge,
+        'checkout',
+        request.log,
+      );
+      return paymentReply(reply, user.id, charged!.result);
+    }
+  } catch (error) {
+    trail(
+      request.log,
+      'subscription.charge_pending',
+      { ...context, ...errorSummary(error) },
+      'Could not read the PayPal subscription; the webhook will apply it',
+      'warn',
+    );
+  }
+  trail(
+    request.log,
+    'subscription.charge_pending',
+    context,
+    'PayPal has not taken the first charge yet; the webhook will apply it',
+  );
+  return { ok: true, pending: true };
+});
+
+/** What the account page shows about auto-renew. */
+const subscriptionView = (subscription: Subscription) => ({
+  id: subscription.id,
+  provider: subscription.provider,
+  plan: subscription.plan,
+  amount: subscription.amount,
+  currency: subscription.currency,
+  status: subscription.status,
+  cycle:
+    RENEWAL_CYCLE[subscription.plan as keyof typeof RENEWAL_CYCLE]?.label[
+      subscription.provider
+    ] ?? null,
+  lastChargedAt: subscription.lastChargedAt ?? null,
+});
+
+app.get('/api/billing/subscription', async (request, reply) => {
+  const user = await currentUser(request, reply);
+  if (!user) return;
+  if (user.guest) return { subscription: null };
+  const all = await store.listSubscriptions(user.id);
+  // The one renewing, or else the latest that ever charged.
+  const shown =
+    all.find((item) => item.status === 'active') ??
+    all.find((item) => item.lastChargedAt);
+  return { subscription: shown ? subscriptionView(shown) : null };
+});
+
+app.post('/api/billing/subscription/cancel', async (request, reply) => {
+  const user = await currentUser(request, reply);
+  if (!user) return;
+  if (!(await allow(reply, `cancel-sub:${user.id}`, 10, 3600))) return;
+  const subscription = await renewingSubscription(store, user.id);
+  if (!subscription) return { subscription: null };
+  const context = {
+    subscriptionId: subscription.id,
+    userId: user.id,
+    provider: subscription.provider,
+  };
+  try {
+    const cancelled = await cancelSubscription(store, subscription);
+    trail(
+      request.log,
+      'subscription.cancelled',
+      context,
+      'Auto-renew cancelled by the buyer',
+    );
+    return {
+      subscription: subscriptionView(
+        cancelled ?? { ...subscription, status: 'cancelled' },
+      ),
+    };
+  } catch (error) {
+    trail(
+      request.log,
+      'subscription.cancel_failed',
+      { ...context, ...errorSummary(error) },
+      'Could not cancel auto-renew',
+      'error',
+    );
+    return apiError(
+      reply,
+      502,
+      'We couldn’t turn off auto-renew just now. Please try again, or contact us and we’ll do it for you.',
+    );
+  }
+});
+
 /** Replies to checkout once a payment was applied, or explains why not. */
 async function paymentReply(
   reply: FastifyReply,
@@ -2737,10 +3105,13 @@ app.register(async (webhook) => {
     const capture = webhookCapture(event);
     const refund = webhookRefund(event);
     const failed = webhookFailure(event);
+    const renewal = webhookSubscription(event);
     const name = (event as { event?: unknown }).event;
     trail(
       request.log,
-      capture || refund || failed ? 'webhook.received' : 'webhook.ignored',
+      capture || refund || failed || renewal
+        ? 'webhook.received'
+        : 'webhook.ignored',
       {
         provider: 'razorpay',
         event: typeof name === 'string' ? name : 'unknown',
@@ -2749,6 +3120,7 @@ app.register(async (webhook) => {
           : {}),
         ...(refund ? { paymentId: refund.paymentId } : {}),
         ...(failed ? { orderId: failed.orderId } : {}),
+        ...(renewal ? { subscriptionId: renewal.subscriptionId } : {}),
       },
       'Razorpay webhook received',
     );
@@ -2771,6 +3143,19 @@ app.register(async (webhook) => {
     // ignored. A database error answers 500, so Razorpay retries later.
     if (capture) await applyCapture(capture, request.log);
     if (refund) await applyRefund(refund, request.log);
+    if (renewal?.charge)
+      await chargeSubscription(
+        renewal.subscriptionId,
+        renewal.charge,
+        'webhook',
+        request.log,
+      );
+    if (renewal)
+      await subscriptionStatus(
+        renewal.subscriptionId,
+        renewal.status,
+        request.log,
+      );
     return { ok: true };
   });
 
@@ -2810,20 +3195,31 @@ app.register(async (webhook) => {
     const eventType = (event as { event_type?: unknown }).event_type;
     trail(
       request.log,
-      read.kind === 'capture' || read.kind === 'refund'
-        ? 'webhook.received'
-        : 'webhook.ignored',
+      read.kind === 'ignore' ? 'webhook.ignored' : 'webhook.received',
       {
         provider: 'paypal',
         event: typeof eventType === 'string' ? eventType : 'unknown',
         ...(read.kind === 'capture'
           ? { orderId: read.capture.orderId, paymentId: read.capture.paymentId }
           : {}),
+        ...(read.kind === 'charge'
+          ? { subscriptionId: read.subscriptionId, paymentId: read.paymentId }
+          : {}),
+        ...(read.kind === 'subscription' ? { subscriptionId: read.id } : {}),
       },
       'PayPal webhook received',
     );
     if (read.kind === 'capture') await applyCapture(read.capture, request.log);
     else if (read.kind === 'refund') await applyRefund(read, request.log);
+    else if (read.kind === 'charge')
+      await chargeSubscription(
+        read.subscriptionId,
+        read,
+        'webhook',
+        request.log,
+      );
+    else if (read.kind === 'subscription')
+      await subscriptionStatus(read.id, read.status, request.log);
     return { ok: true };
   });
 });

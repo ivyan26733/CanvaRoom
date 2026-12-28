@@ -142,10 +142,25 @@ export async function sendRenewalReminders(deps: ReminderDeps) {
   let failed = 0;
   for (const reminder of due) {
     try {
+      // Someone renewing automatically hears what will be charged instead.
+      // Before the database is migrated for auto-renew, nobody has it.
+      const renewing = (
+        await store.listSubscriptions(reminder.userId).catch(() => [])
+      ).find((item) => item.status === 'active');
       await deps.remind(reminder.email, {
         name: reminder.name,
         paidUntil: reminder.paidUntil,
         appUrl: deps.appUrl,
+        ...(renewing
+          ? {
+              renewal: {
+                amount: renewing.amount,
+                currency: renewing.currency,
+                provider:
+                  renewing.provider === 'razorpay' ? 'Razorpay' : 'PayPal',
+              },
+            }
+          : {}),
       });
       sent++;
     } catch (error) {

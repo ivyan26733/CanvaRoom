@@ -48,6 +48,15 @@ export type CheckoutStep =
   | 'refund.ignored'
   | 'email.welcome_sent'
   | 'email.welcome_failed'
+  // Auto-renew
+  | 'subscription.created'
+  | 'subscription.create_failed'
+  | 'subscription.charged'
+  | 'subscription.charge_pending'
+  | 'subscription.status'
+  | 'subscription.cancelled'
+  | 'subscription.cancel_failed'
+  | 'subscription.unknown'
   // The daily clean-up of unpaid orders
   | 'expire.recovered'
   | 'expire.expired'

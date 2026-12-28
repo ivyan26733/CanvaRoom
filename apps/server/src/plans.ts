@@ -239,3 +239,41 @@ export function shortenBy(until: string, term: Term, now = Date.now()) {
   shifted.setUTCDate(Math.min(day, lastDay));
   return new Date(Math.max(shifted.getTime(), now)).toISOString();
 }
+
+/**
+ * How often an auto-renewing plan charges. Every charge buys the plan's full
+ * term, bonus included, so the schedule never runs ahead of the time paid
+ * for. Razorpay matches each term (28 weeks is the shortest 6 months and 15
+ * days); PayPal's longest cycle is a year, so its yearly plan charges every
+ * 12 months and the bonus month carries forward each time.
+ */
+export const RENEWAL_CYCLE: Record<
+  PlanId,
+  {
+    razorpay: { period: 'weekly' | 'monthly'; interval: number };
+    paypal: { unit: 'WEEK' | 'MONTH' | 'YEAR'; count: number };
+    /** Charges Razorpay is told to make: about ten years' worth. */
+    razorpayCount: number;
+    /** "every 13 months", for the checkout and emails. */
+    label: Record<'razorpay' | 'paypal', string>;
+  }
+> = {
+  quarterly: {
+    razorpay: { period: 'monthly', interval: 3 },
+    paypal: { unit: 'MONTH', count: 3 },
+    razorpayCount: 40,
+    label: { razorpay: 'every 3 months', paypal: 'every 3 months' },
+  },
+  'half-year': {
+    razorpay: { period: 'weekly', interval: 28 },
+    paypal: { unit: 'WEEK', count: 28 },
+    razorpayCount: 18,
+    label: { razorpay: 'every 28 weeks', paypal: 'every 28 weeks' },
+  },
+  yearly: {
+    razorpay: { period: 'monthly', interval: 13 },
+    paypal: { unit: 'YEAR', count: 1 },
+    razorpayCount: 9,
+    label: { razorpay: 'every 13 months', paypal: 'every 12 months' },
+  },
+};

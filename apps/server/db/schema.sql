@@ -474,3 +474,33 @@ ALTER TABLE oauth_grants
 ALTER TABLE oauth_grants ADD COLUMN IF NOT EXISTS previous_refresh_hash text;
 CREATE INDEX IF NOT EXISTS oauth_grants_previous_refresh_idx
   ON oauth_grants (previous_refresh_hash);
+
+-- Auto-renewing Premium: a Razorpay (sub_…) or PayPal (I-…) subscription
+-- charging a plan's price each cycle. Each charge is saved as a paid order in
+-- payments, so it extends Premium and refunds like a one-time payment.
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id text PRIMARY KEY,
+  provider text NOT NULL CHECK (provider IN ('razorpay', 'paypal')),
+  user_id text NOT NULL,
+  plan text NOT NULL,
+  months integer NOT NULL CHECK (months >= 0),
+  days integer NOT NULL CHECK (days >= 0),
+  amount integer NOT NULL CHECK (amount >= 100),
+  currency text NOT NULL,
+  status text NOT NULL
+    CHECK (status IN ('created', 'active', 'halted', 'cancelled', 'ended')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  activated_at timestamptz,
+  cancelled_at timestamptz,
+  last_charged_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS subscriptions_user_idx
+  ON subscriptions (user_id, created_at DESC);
+
+-- The billing plan set up with Razorpay or PayPal for each plan at each
+-- price, keyed "provider:plan:currency:amount", so each is made only once.
+CREATE TABLE IF NOT EXISTS subscription_plans (
+  key text PRIMARY KEY,
+  provider_plan_id text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);

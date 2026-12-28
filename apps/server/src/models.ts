@@ -274,6 +274,34 @@ export type Payment = {
 
 export type PaymentProvider = 'razorpay' | 'paypal';
 
+/**
+ * Auto-renewing Premium: a Razorpay or PayPal subscription that charges the
+ * plan's price each cycle. Every charge becomes a paid order of its own, so
+ * it extends Premium and refunds exactly like a one-time payment.
+ */
+export type Subscription = {
+  /** The provider's ID: `sub_…` (Razorpay) or `I-…` (PayPal). */
+  id: string;
+  provider: PaymentProvider;
+  userId: string;
+  plan: string;
+  months: number;
+  days: number;
+  amount: number;
+  currency: string;
+  /**
+   * `created`: checkout opened, not yet approved. `active`: charging each
+   * cycle. `halted`: charges kept failing, so the provider stopped.
+   * `cancelled`: stopped by the buyer, us or the provider. `ended`: ran all
+   * its cycles.
+   */
+  status: 'created' | 'active' | 'halted' | 'cancelled' | 'ended';
+  createdAt: string;
+  activatedAt?: string;
+  cancelledAt?: string;
+  lastChargedAt?: string;
+};
+
 export type BankTransferRequest = {
   id: string;
   userId: string;

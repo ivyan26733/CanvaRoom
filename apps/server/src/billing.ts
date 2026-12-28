@@ -2,9 +2,11 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { config } from './config.js';
 import type { Capture } from './models.js';
-import type { PremiumPlan } from './plans.js';
+import type { Subscription } from './models.js';
+import { RENEWAL_CYCLE, type PlanId, type PremiumPlan } from './plans.js';
 
-const ORDERS_URL = 'https://api.razorpay.com/v1/orders';
+const API_URL = 'https://api.razorpay.com/v1';
+const ORDERS_URL = `${API_URL}/orders`;
 
 const basicAuth = (keys: { keyId: string; keySecret: string }) =>
   `Basic ${Buffer.from(`${keys.keyId}:${keys.keySecret}`).toString('base64')}`;
@@ -105,6 +107,7 @@ const paymentEntity = z.object({
   amount: z.number().int().positive(),
   currency: z.string().regex(/^[A-Z]{3}$/),
   status: z.string(),
+  invoice_id: z.string().nullish(),
   // Set on failed payments: what went wrong, where, and whose side it was.
   method: z.string().nullish(),
   error_code: z.string().nullish(),
@@ -184,7 +187,9 @@ export function webhookCapture(body: unknown): Capture | undefined {
   const payment = payload?.payment?.entity;
   if (
     (event !== 'payment.captured' && event !== 'order.paid') ||
-    payment?.status !== 'captured'
+    payment?.status !== 'captured' ||
+    // A subscription's charge, which subscription.charged applies.
+    payment.invoice_id
   )
     return;
   return {
@@ -234,6 +239,160 @@ export async function orderCapture(
             orderId,
             paymentId: payment.id,
             source: 'reconcile' as const,
+            amount: payment.amount,
+            currency: payment.currency,
+          },
+        }
+      : {}),
+  };
+}
+
+// ---- Subscriptions (auto-renew) ----
+
+export const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{6,40}$/;
+
+/** Calls Razorpay's API and parses the JSON reply, throwing on an error. */
+async function razorpay(path: string, body?: unknown) {
+  const keys = config.razorpay;
+  if (!keys) throw new RazorpayError('Payments are not configured.', 503);
+  const response = await fetch(`${API_URL}${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {
+      Authorization: basicAuth(keys),
+      'Content-Type': 'application/json',
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const reply = (await response.json().catch(() => ({}))) as {
+    error?: { description?: string };
+  };
+  if (!response.ok)
+    throw new RazorpayError(
+      reply.error?.description ?? `Razorpay returned ${response.status}.`,
+      response.status,
+    );
+  return reply as unknown;
+}
+
+/** Sets up Razorpay's billing plan for a plan at its current price. */
+export async function createRazorpayPlan(plan: PremiumPlan) {
+  const cycle = RENEWAL_CYCLE[plan.id].razorpay;
+  const body = z.object({ id: z.string() }).parse(
+    await razorpay('/plans', {
+      period: cycle.period,
+      interval: cycle.interval,
+      item: {
+        name: plan.name,
+        amount: plan.amount,
+        currency: plan.currency,
+        description: 'Renews automatically. Cancel any time.',
+      },
+      notes: { plan: plan.id },
+    }),
+  );
+  return body.id;
+}
+
+/**
+ * Starts a subscription the buyer approves in Razorpay's checkout. The
+ * first charge is taken there and then; later ones each cycle after it.
+ * Unapproved, it lapses after two hours.
+ */
+export async function createRazorpaySubscription(
+  planId: string,
+  userId: string,
+  plan: PlanId,
+) {
+  const body = z.object({ id: z.string().regex(SUBSCRIPTION_ID) }).parse(
+    await razorpay('/subscriptions', {
+      plan_id: planId,
+      total_count: RENEWAL_CYCLE[plan].razorpayCount,
+      quantity: 1,
+      customer_notify: 1,
+      expire_by: Math.floor(Date.now() / 1000) + 2 * 3600,
+      notes: { userId, plan },
+    }),
+  );
+  return body.id;
+}
+
+/** Stops a subscription now; time already paid for is kept. */
+export async function cancelRazorpaySubscription(id: string) {
+  await razorpay(`/subscriptions/${id}/cancel`, { cancel_at_cycle_end: 0 });
+}
+
+const subscriptionEntity = z.object({
+  id: z.string().regex(SUBSCRIPTION_ID),
+  status: z.string(),
+});
+
+export async function getRazorpaySubscription(id: string) {
+  return subscriptionEntity.parse(await razorpay(`/subscriptions/${id}`));
+}
+
+/** Our status for Razorpay's: `pending` is a failed charge being retried. */
+export function razorpaySubscriptionStatus(
+  status: string,
+): Subscription['status'] {
+  if (status === 'active' || status === 'pending') return 'active';
+  if (status === 'halted' || status === 'paused') return 'halted';
+  if (status === 'cancelled') return 'cancelled';
+  if (status === 'completed' || status === 'expired') return 'ended';
+  return 'created';
+}
+
+/** Checks the signature checkout returns: `HMAC(payment_id|subscription_id)`. */
+export function validSubscriptionSignature(
+  paymentId: string,
+  subscriptionId: string,
+  signature: string,
+) {
+  const keys = config.razorpay;
+  return (
+    Boolean(keys) &&
+    signedBy(keys!.keySecret, `${paymentId}|${subscriptionId}`, signature)
+  );
+}
+
+const chargeEntity = z.object({
+  id: z.string().regex(PAYMENT_ID),
+  amount: z.number().int().positive(),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  status: z.string(),
+});
+
+/** A payment as Razorpay has it now, to see whether it was captured. */
+export async function getRazorpayPayment(paymentId: string) {
+  return chargeEntity.parse(await razorpay(`/payments/${paymentId}`));
+}
+
+const subscriptionWebhook = z.object({
+  event: z.string().startsWith('subscription.'),
+  payload: z.object({
+    subscription: z.object({ entity: subscriptionEntity }),
+    payment: z.object({ entity: chargeEntity }).optional(),
+  }),
+});
+
+/**
+ * What a `subscription.*` webhook reports: the subscription's new status,
+ * and for `subscription.charged` the captured payment. Other events give
+ * undefined.
+ */
+export function webhookSubscription(body: unknown) {
+  const parsed = subscriptionWebhook.safeParse(body);
+  if (!parsed.success) return;
+  const { event, payload } = parsed.data;
+  const payment = payload.payment?.entity;
+  return {
+    event,
+    subscriptionId: payload.subscription.entity.id,
+    status: razorpaySubscriptionStatus(payload.subscription.entity.status),
+    ...(event === 'subscription.charged' && payment?.status === 'captured'
+      ? {
+          charge: {
+            paymentId: payment.id,
             amount: payment.amount,
             currency: payment.currency,
           },

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { config } from './config.js';
-import type { Capture } from './models.js';
-import type { PremiumPlan } from './plans.js';
+import type { Capture, Subscription } from './models.js';
+import { RENEWAL_CYCLE, type PremiumPlan } from './plans.js';
 
 /**
  * PayPal Checkout through PayPal's REST API (Orders v2), for buyers outside
@@ -295,7 +295,29 @@ const webhookSchema = z.object({
 export type PayPalEvent =
   | { kind: 'capture'; capture: Capture }
   | { kind: 'refund'; paymentId: string; amount: number; currency: string }
+  /** A subscription's charge went through. */
+  | {
+      kind: 'charge';
+      subscriptionId: string;
+      paymentId: string;
+      amount: number;
+      currency: string;
+    }
+  /** A subscription started, stopped or is failing to charge. */
+  | { kind: 'subscription'; id: string; status: Subscription['status'] }
   | { kind: 'ignore' };
+
+/** A subscription charge (a "sale", in PayPal's older API) and its refunds. */
+const saleSchema = z.object({
+  id: z.string().regex(PAYPAL_ID),
+  state: z.string(),
+  amount: z.object({ total: z.string(), currency: z.string() }),
+  billing_agreement_id: z.string().optional(),
+});
+const saleRefundSchema = z.object({
+  sale_id: z.string().regex(PAYPAL_ID),
+  amount: z.object({ total: z.string(), currency: z.string() }),
+});
 
 const refundSchema = z.object({
   id: z.string(),
@@ -340,6 +362,42 @@ export function readPayPalEvent(body: unknown): PayPalEvent {
       currency: refund.data.amount.currency_code,
     };
   }
+  if (type === 'PAYMENT.SALE.COMPLETED') {
+    const sale = saleSchema.safeParse(resource);
+    if (
+      !sale.success ||
+      sale.data.state !== 'completed' ||
+      !sale.data.billing_agreement_id ||
+      !SUBSCRIPTION_ID.test(sale.data.billing_agreement_id)
+    )
+      return { kind: 'ignore' };
+    return {
+      kind: 'charge',
+      subscriptionId: sale.data.billing_agreement_id,
+      paymentId: sale.data.id,
+      amount: toMinor(sale.data.amount.total),
+      currency: sale.data.amount.currency,
+    };
+  }
+  if (type === 'PAYMENT.SALE.REFUNDED' || type === 'PAYMENT.SALE.REVERSED') {
+    const refund = saleRefundSchema.safeParse(resource);
+    if (!refund.success) return { kind: 'ignore' };
+    return {
+      kind: 'refund',
+      paymentId: refund.data.sale_id,
+      amount: toMinor(refund.data.amount.total),
+      currency: refund.data.amount.currency,
+    };
+  }
+  if (type.startsWith('BILLING.SUBSCRIPTION.')) {
+    const subscription = subscriptionSchema.safeParse(resource);
+    if (!subscription.success) return { kind: 'ignore' };
+    return {
+      kind: 'subscription',
+      id: subscription.data.id,
+      status: payPalSubscriptionStatus(subscription.data.status),
+    };
+  }
   return { kind: 'ignore' };
 }
 
@@ -348,7 +406,170 @@ export const PAYPAL_WEBHOOK_EVENTS = [
   'PAYMENT.CAPTURE.COMPLETED',
   'PAYMENT.CAPTURE.REFUNDED',
   'PAYMENT.CAPTURE.REVERSED',
+  'PAYMENT.SALE.COMPLETED',
+  'PAYMENT.SALE.REFUNDED',
+  'PAYMENT.SALE.REVERSED',
+  'BILLING.SUBSCRIPTION.ACTIVATED',
+  'BILLING.SUBSCRIPTION.CANCELLED',
+  'BILLING.SUBSCRIPTION.SUSPENDED',
+  'BILLING.SUBSCRIPTION.EXPIRED',
+  'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
 ] as const;
+
+/** Changes an existing webhook to listen for every event above. */
+export async function updatePayPalWebhook(id: string) {
+  await call(`/v1/notifications/webhooks/${id}`, {
+    method: 'PATCH',
+    body: [
+      {
+        op: 'replace',
+        path: '/event_types',
+        value: PAYPAL_WEBHOOK_EVENTS.map((name) => ({ name })),
+      },
+    ],
+  });
+}
+
+// ---- Subscriptions (auto-renew) ----
+
+export const SUBSCRIPTION_ID = /^I-[A-Z0-9]{8,30}$/;
+
+const subscriptionSchema = z.object({
+  id: z.string().regex(SUBSCRIPTION_ID),
+  status: z.string(),
+  custom_id: z.string().optional(),
+});
+
+/** Our status for PayPal's. */
+export function payPalSubscriptionStatus(
+  status: string,
+): Subscription['status'] {
+  if (status === 'ACTIVE') return 'active';
+  if (status === 'SUSPENDED') return 'halted';
+  if (status === 'CANCELLED') return 'cancelled';
+  if (status === 'EXPIRED') return 'ended';
+  return 'created';
+}
+
+/** The catalog product every Premium billing plan belongs to. */
+export async function createPayPalProduct() {
+  const body = z.object({ id: z.string() }).parse(
+    await call('/v1/catalogs/products', {
+      method: 'POST',
+      body: {
+        name: 'CanvaRoom Premium',
+        type: 'SERVICE',
+        category: 'SOFTWARE',
+      },
+    }),
+  );
+  return body.id;
+}
+
+/** Sets up PayPal's billing plan for a plan at its current price. */
+export async function createPayPalPlan(productId: string, plan: PremiumPlan) {
+  const cycle = RENEWAL_CYCLE[plan.id].paypal;
+  const body = z.object({ id: z.string() }).parse(
+    await call('/v1/billing/plans', {
+      method: 'POST',
+      body: {
+        product_id: productId,
+        name: plan.name,
+        description: 'Renews automatically. Cancel any time.',
+        status: 'ACTIVE',
+        billing_cycles: [
+          {
+            frequency: {
+              interval_unit: cycle.unit,
+              interval_count: cycle.count,
+            },
+            tenure_type: 'REGULAR',
+            sequence: 1,
+            total_cycles: 0,
+            pricing_scheme: {
+              fixed_price: {
+                value: toDecimal(plan.amount),
+                currency_code: plan.currency,
+              },
+            },
+          },
+        ],
+        payment_preferences: {
+          auto_bill_outstanding: true,
+          payment_failure_threshold: 2,
+        },
+      },
+    }),
+  );
+  return body.id;
+}
+
+/**
+ * Starts a subscription for the buyer to approve in PayPal's window. The
+ * first cycle is charged as it activates; `userId` is kept on it so a
+ * webhook can be traced back.
+ */
+export async function createPayPalSubscription(planId: string, userId: string) {
+  const body = subscriptionSchema.parse(
+    await call('/v1/billing/subscriptions', {
+      method: 'POST',
+      body: {
+        plan_id: planId,
+        custom_id: userId.slice(0, 127),
+        application_context: {
+          brand_name: 'CanvaRoom',
+          shipping_preference: 'NO_SHIPPING',
+          user_action: 'SUBSCRIBE_NOW',
+        },
+      },
+    }),
+  );
+  return body.id;
+}
+
+export async function getPayPalSubscription(id: string) {
+  return subscriptionSchema.parse(
+    await call(`/v1/billing/subscriptions/${id}`),
+  );
+}
+
+/** The subscription's completed charges in the last two days. */
+export async function payPalSubscriptionCharges(id: string) {
+  const now = new Date();
+  const since = new Date(now.getTime() - 2 * 86_400_000);
+  const query = new URLSearchParams({
+    start_time: since.toISOString(),
+    end_time: new Date(now.getTime() + 60_000).toISOString(),
+  });
+  const body = z
+    .object({
+      transactions: z
+        .array(
+          z.object({
+            id: z.string(),
+            status: z.string(),
+            amount_with_breakdown: z.object({ gross_amount: money }),
+          }),
+        )
+        .optional(),
+    })
+    .parse(await call(`/v1/billing/subscriptions/${id}/transactions?${query}`));
+  return (body.transactions ?? [])
+    .filter((item) => item.status === 'COMPLETED' && PAYPAL_ID.test(item.id))
+    .map((item) => ({
+      paymentId: item.id,
+      amount: toMinor(item.amount_with_breakdown.gross_amount.value),
+      currency: item.amount_with_breakdown.gross_amount.currency_code,
+    }));
+}
+
+/** Stops a subscription now; time already paid for is kept. */
+export async function cancelPayPalSubscription(id: string) {
+  await call(`/v1/billing/subscriptions/${id}/cancel`, {
+    method: 'POST',
+    body: { reason: 'Cancelled from CanvaRoom' },
+  });
+}
 
 /** Registers the webhook for the current mode; returns its ID. */
 export async function registerPayPalWebhook(url: string) {
