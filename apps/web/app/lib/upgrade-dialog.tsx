@@ -650,7 +650,7 @@ export default function UpgradeDialog({
             {money(pass.amount)} now, then {money(pass.amount)} {cycle}{' '}
             {currency === 'INR'
               ? 'by UPI AutoPay or card'
-              : 'through PayPal or a card'}{' '}
+              : 'from your PayPal account'}{' '}
             until you cancel. Each payment adds {planLength(pass)}. We’ll email
             you a few days before each renewal. Cancelling keeps the time you’ve
             paid for.
@@ -896,6 +896,18 @@ export default function UpgradeDialog({
                 setPhase({ step: 'idle', message, tone })
               }
             />
+            {/* PayPal renews only from a PayPal account; a card can pay
+                once, through the one-time buttons. */}
+            {renewing && (
+              <button
+                type="button"
+                className="upgrade-bank-change"
+                disabled={busy}
+                onClick={() => setRenew(false)}
+              >
+                No PayPal account? Pay once by debit or credit card
+              </button>
+            )}
             <div className="modal-actions">
               <button className="button ghost" onClick={onClose}>
                 Not now
