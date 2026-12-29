@@ -1,12 +1,13 @@
 import { z } from 'zod';
+import { SVG_SRC, safeSvgSrc } from './svg.js';
 
 export const colorSchema = z
   .string()
   .regex(/^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/);
 // Uploaded images are referenced by their app path. Inline data URLs are
 // still accepted from boards and outboxes saved before uploads existed.
-// Library items point at the web app's own versioned static SVGs, so a board
-// never stores SVG markup from a browser.
+// Library items point at the web app's own versioned static SVGs. The only
+// SVG markup a board stores is a drawing that passes the checks in svg.ts.
 export const LIBRARY_SRC =
   /^\/library\/v[0-9]{1,3}\/[a-z0-9-]{1,40}\/[a-z0-9-]{1,60}\.svg$/;
 // An uploaded image's app path; the board it names must be the board the
@@ -20,6 +21,8 @@ const imageSchema = z.union([
     .string()
     .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/)
     .max(800_000),
+  // Drawings and tables an AI assistant adds, checked to be plain markup.
+  z.string().regex(SVG_SRC).max(420_000).refine(safeSvgSrc),
 ]);
 // Board coordinates and sizes. Far beyond any real board, but bounded, so a
 // crafted object can't make every viewer's browser lay out or export a

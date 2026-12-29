@@ -21,19 +21,22 @@ const UPLOAD =
   '/api/boards/board1/images/0f8fad5b-d9cb-469f-a165-70867728950e.png';
 
 describe('image sources', () => {
-  test('accepts uploads, library files and raster data URLs', () => {
+  test('accepts uploads, library files, raster data URLs and plain SVG', () => {
     for (const src of [
       UPLOAD,
       '/library/v1/maths/pythagoras.svg',
       'data:image/png;base64,iVBORw0KGgo=',
+      'data:image/svg+xml;base64,PHN2Zz4=',
     ])
       assert.ok(objectSchema.safeParse({ ...base, src }).success, src);
   });
 
-  test('rejects scripts, SVG/HTML data and other hosts', () => {
+  test('rejects scripts, unsafe SVG, HTML data and other hosts', () => {
     for (const src of [
       'javascript:alert(1)',
-      'data:image/svg+xml;base64,PHN2Zz4=',
+      // SVG with a script in it, and SVG that isn't base64.
+      'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgOSA5Ij48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
+      'data:image/svg+xml,<svg><script>alert(1)</script></svg>',
       'data:text/html;base64,PGgxPg==',
       'https://evil.example/x.png',
       '//evil.example/x.png',

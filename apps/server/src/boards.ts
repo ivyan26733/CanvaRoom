@@ -12,6 +12,9 @@ import {
 import { store } from './store.js';
 
 /** What the board allows comes from its owner's plan. */
+/** The most pages one board can have. */
+export const MAX_PAGES = 50;
+
 export const boardTier = (board: BoardMeta, now = Date.now()) =>
   tierOf(board.ownerPlan, now);
 

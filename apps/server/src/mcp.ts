@@ -9,6 +9,7 @@ import {
   boardSlotFor,
   canEdit,
   editBlockedReason,
+  MAX_PAGES,
   newBoardMeta,
 } from './boards.js';
 import {
@@ -36,9 +37,16 @@ import {
   textSize,
   wrapText,
 } from './diagram.js';
-import { broadcast } from './realtime.js';
+import {
+  libraryEntries,
+  libraryRef,
+  librarySrc,
+  searchLibrary,
+} from './library.js';
+import { broadcast, broadcastBoard } from './realtime.js';
 import { objectSchema } from './schemas.js';
 import { store } from './store.js';
+import { svgProblem, svgSize, svgSrc, tableSvg } from './svg.js';
 import { TEMPLATES, templateObjects } from './templates.js';
 
 /**
@@ -179,6 +187,43 @@ function placeInGrid(
     x: round(startX + (index % columns) * cellWidth),
     y: round(startY + Math.floor(index / columns) * cellHeight),
   }));
+}
+
+/**
+ * Places items one after another without overlaps: each goes where it was
+ * asked to, or below the page's content, and is moved down past anything
+ * it would cover (what was already there, and what this call placed).
+ */
+function placer(existing: BoardObject[]) {
+  const taken = existing.map(boundsOf);
+  const content = unionOf(taken);
+  const left = content ? content.x : 0;
+  let nextY = content ? content.y + content.height + GAP * 3 : 0;
+  return (
+    size: { width: number; height: number },
+    at: { x?: number | undefined; y?: number | undefined } = {},
+  ) => {
+    const box = clearOf(
+      { x: at.x ?? left, y: at.y ?? nextY, ...size },
+      taken,
+      GAP / 2,
+    );
+    taken.push(box);
+    if (at.y === undefined) nextY = Math.max(nextY, box.y + box.height + GAP);
+    return { x: round(box.x), y: round(box.y) };
+  };
+}
+
+/** Fits a picture's natural size into `width` (default: at most 900px wide). */
+function displaySize(
+  natural: { width: number; height: number },
+  width?: number,
+) {
+  const shown = width ?? Math.min(natural.width, 900);
+  return {
+    width: round(shown),
+    height: round((natural.height * shown) / natural.width),
+  };
 }
 
 const colorSchema = z
@@ -348,6 +393,16 @@ function describeObject(object: BoardObject) {
       const colour = nameOf(INK, object.color);
       return `[${object.id}] text ${at}${colour && colour !== 'black' ? `, ${colour}` : ''}: "${(object.text ?? '').trim()}"`;
     }
+    case 'image': {
+      const item = object.src ? libraryRef(object.src) : undefined;
+      const what = item
+        ? `library item ${item.pack}/${item.id}`
+        : object.src?.startsWith('data:image/svg+xml')
+          ? 'drawing'
+          : 'image';
+      const about = (object.text ?? '').trim();
+      return `[${object.id}] ${what} ${at}${size}${about ? `: "${about.length > 300 ? `${about.slice(0, 300)}…` : about}"` : ''}`;
+    }
     default: {
       const colour = nameOf(INK, object.color) ?? object.color;
       return `[${object.id}] ${colour} ${SHAPE_NAMES[object.kind] ?? object.kind} ${at}${size}`;
@@ -366,7 +421,7 @@ function describePage(page: Page, objects: BoardObject[]) {
     (object) => object.kind === 'arrow' || object.kind === 'line',
   );
   const drawings = objects.filter((object) => object.kind === 'path').length;
-  const images = objects.filter((object) => object.kind === 'image').length;
+  const images = objects.filter((object) => object.kind === 'image');
   const byPosition = (a: BoardObject, b: BoardObject) =>
     Math.round(a.y / 80) - Math.round(b.y / 80) || a.x - b.x;
   const boxes = new Map(objects.map((object) => [object.id, boundsOf(object)]));
@@ -429,7 +484,11 @@ function describePage(page: Page, objects: BoardObject[]) {
     }
   }
   if (drawings) lines.push(`\nFreehand drawings (pen or marker): ${drawings}`);
-  if (images) lines.push(`Images: ${images}`);
+  if (images.length) {
+    lines.push(`\nImages, drawings and tables (${images.length}):`);
+    for (const image of images.sort(byPosition).slice(0, 300))
+      lines.push(`- ${describeObject(image)}`);
+  }
   const content = unionOf([...boxes.values()]);
   if (content)
     lines.push(
@@ -446,15 +505,34 @@ const ROLE_WORDS: Record<Role, string> = {
 
 // ---- The server ----
 
-const INSTRUCTIONS = `CanvaRoom is an online whiteboard used by students and teachers. These tools read and edit the boards of the person who connected you.
+const INSTRUCTIONS = `CanvaRoom is an online whiteboard used by students and teachers. These tools read and edit the boards of the person who connected you. Everyone on the board sees your changes live, so make every page look clean and deliberate.
 
-- Start with list_boards or search_boards to find a board id, then get_board to see what is on it.
-- Board coordinates are pixels: x grows to the right, y grows downward. A sticky note is 200×200 by default; leave about 40px between items.
-- When you add several items without x/y, they are placed in a neat grid below the existing content.
-- For diagrams (flowcharts, processes, mind maps, timelines), send all the shapes and their arrows in ONE add_shapes call: give each shape a short label and a ref, join them with arrows using "from"/"to", and leave out x/y. CanvaRoom sizes each shape to its text and lays the diagram out neatly so nothing overlaps. Use layout "flow-right" for timelines. Put decision questions in diamonds and label their arrows ("Yes"/"No").
-- Keep shape labels to a few words; put longer explanations in sticky notes or text beside the diagram.
-- Give items a "ref" so arrows can point at them by that name.
-- Everyone on the board sees your changes live. Tell the person what you added and share the board link.`;
+Getting started
+- Find the board with list_boards or search_boards, then read it with get_board before adding anything, so you know what is already there and where.
+- Boards have pages, like slides. For a new lesson, topic or section, call add_page and pass its name as "page" to every add_ tool, rather than piling it onto a page that already has content.
+
+Choosing the right tool
+- Boxes joined by arrows (flowcharts, processes, cycles, mind maps, timelines, hierarchies, decision trees): add_shapes, with every shape and arrow in ONE call and no x/y, so CanvaRoom sizes and lays them out. Join things with arrows ("from"/"to"); never fake a connection with text or a drawing.
+- Pictures and labelled illustrations (the heart, a cell, the eye, the water cycle, a circuit, a map, apparatus, a geometry figure): add_drawing, with an SVG you write.
+- Tables (comparisons, data, timetables, summaries): add_table.
+- Standard formulas, identities, times tables, the periodic table, the unit circle and similar: search_library, then add_from_library. They are typeset properly, so prefer them to writing formulas out.
+- Ideas, questions and short points: add_sticky_notes. Titles, headings and explanations: add_text.
+
+Layout rules
+- Nothing may overlap: no text over shapes, no note on a note, no label over a line.
+- Leave out x/y unless you are composing a layout. Items without x/y go below what is already on the page, and anything that would overlap is moved down.
+- When you do set x/y, work from the positions and sizes get_board reports, keep at least 40px between items, and line things up in clear columns or rows.
+- Build each page from top to bottom: a title (add_text, size "title"), then the main diagram or drawing, then notes, a table or a summary beside or below it.
+- Keep shape labels to a few words; put longer explanations in text or sticky notes next to the diagram. Use colour sparingly and consistently, one colour per meaning.
+- After adding several things, read the page with get_board and fix anything crowded with update_object.
+
+Drawing with add_drawing
+- One <svg> with a viewBox such as "0 0 900 650", self-contained: no scripts, links, external images or web fonts. Write all text with font-family="sans-serif".
+- Draw clean, recognisable figures: smooth Bézier paths for organic shapes, realistic colours, a darker outline, and gradients if they help.
+- Labels: place them outside the figure in a column on the left and a column on the right, each joined to its part by a thin leader line ending in a small dot. Space labels at least 30px apart vertically, use font-size 16 to 20, and never let a label cross the figure or another label.
+- Keep a 24px margin inside the viewBox so nothing is clipped, and add a title at the top when it helps.
+
+When you finish, tell the person what you added and on which page, and share the board link.`;
 
 export function buildServer(context: Context) {
   const server = new McpServer(
@@ -709,11 +787,25 @@ export function buildServer(context: Context) {
         height: note.size ?? 200,
       }));
       const spots = placeInGrid(existing, sizes);
+      // Notes given a spot are moved down past anything they would cover.
+      const taken = existing.map(boundsOf);
+      const places = notes.map((note, index) => {
+        const box = clearOf(
+          {
+            x: note.x ?? spots[index]!.x,
+            y: note.y ?? spots[index]!.y,
+            ...sizes[index]!,
+          },
+          taken,
+          GAP / 2,
+        );
+        taken.push(box);
+        return { x: round(box.x), y: round(box.y) };
+      });
       const made = notes.map((note, index): BoardObject => ({
         id: idFor(note.ref),
         kind: 'sticky',
-        x: note.x ?? spots[index]!.x,
-        y: note.y ?? spots[index]!.y,
+        ...places[index]!,
         width: sizes[index]!.width,
         height: sizes[index]!.height,
         text: note.text,
@@ -749,6 +841,14 @@ export function buildServer(context: Context) {
               color: colorSchema.optional(),
               x: coordinate.optional().describe('Left edge, in board pixels.'),
               y: coordinate.optional().describe('Top edge, in board pixels.'),
+              width: z
+                .number()
+                .min(120)
+                .max(3000)
+                .optional()
+                .describe(
+                  'Longest line, in pixels; longer lines wrap. Default 800 (1200 for headings and titles).',
+                ),
               ref: refSchema,
             }),
           )
@@ -768,20 +868,22 @@ export function buildServer(context: Context) {
             item.size ?? 'normal'
           ],
       );
-      // Text without a position stacks downward in one column.
-      const content = unionOf(existing.map(boundsOf));
-      let nextY = content ? content.y + content.height + GAP * 3 : 0;
+      // Text without a position stacks downward in one column, and nothing
+      // lands on what is already there.
+      const place = placer(existing);
       const made = items.map((item, index): BoardObject => {
         const fontSize = fontSizes[index]!;
-        const size = textSize(item.text, fontSize);
-        const y = item.y ?? nextY;
-        if (item.y === undefined) nextY += size.height + GAP / 2;
+        const wrapped = wrapText(
+          item.text,
+          fontSize,
+          item.width ?? (fontSize >= 40 ? 1200 : 800),
+        );
+        const spot = place(textSize(wrapped, fontSize), item);
         return {
           id: idFor(item.ref),
           kind: 'text',
-          x: item.x ?? (content ? content.x : 0),
-          y,
-          text: item.text,
+          ...spot,
+          text: wrapped,
           color: inkColor(item.color),
           strokeWidth: 2,
           fontSize,
@@ -798,7 +900,7 @@ export function buildServer(context: Context) {
     {
       title: 'Add shapes and arrows',
       description:
-        'Adds shapes (rectangles, ellipses, diamonds, stars and more), each with optional text inside, and arrows or lines. An arrow can connect two items by id or ref ("from"/"to"), and it then runs neatly between their edges; or give it x1/y1/x2/y2. Shapes and arrows are drawn in a hand-drawn style. Use this for mind maps, flowcharts, timelines and diagrams.',
+        'Adds shapes (rectangles, ellipses, diamonds, stars and more), each with optional text inside, and arrows or lines. An arrow can connect two items by id or ref ("from"/"to"), and it then runs neatly between their edges; or give it x1/y1/x2/y2. Shapes and arrows are drawn in a hand-drawn style. Use this for mind maps, flowcharts, cycles, timelines and other box-and-arrow diagrams; send every shape and arrow in one call. For pictures and labelled illustrations use add_drawing instead.',
       inputSchema: {
         board_id: boardIdSchema,
         page: pageSchema,
@@ -1132,6 +1234,314 @@ export function buildServer(context: Context) {
       }
       await apply(board_id, made.map(create));
       return `Added ${shapes.length} shapes and arrows to "${board.title}" (page ${target.name}). Ids: ${made.map((item) => item.id).join(', ')}. ${boardLink(context, board_id)}`;
+    },
+  );
+
+  tool(
+    'add_page',
+    {
+      title: 'Add a page',
+      description:
+        'Adds a new page (like a new slide or sheet) to a board and returns its name and id. Use it for each new lesson, topic or section, then pass the page name to the add_ tools so the content goes there. If a page with that name already exists, it is used instead.',
+      inputSchema: {
+        board_id: boardIdSchema,
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(60)
+          .describe('The page name, like "Lesson 2: The heart".'),
+      },
+    },
+    async ({ board_id, name }) => {
+      const { board } = await editable(context, board_id);
+      const same = board.pages.find(
+        (item) => item.name.trim().toLowerCase() === name.toLowerCase(),
+      );
+      if (same)
+        return `The board already has a page called "${same.name}" (id ${same.id}); use it with page "${same.name}".`;
+      if (board.pages.length >= MAX_PAGES)
+        throw new ToolError(`A board can have up to ${MAX_PAGES} pages.`);
+      const added: Page = {
+        id: `pg${randomUUID().replace(/-/g, '').slice(0, 10)}`,
+        name,
+      };
+      const pages = [...board.pages, added];
+      const updatedAt = new Date().toISOString();
+      await store.updateMeta(board.id, { pages, updatedAt });
+      broadcastBoard({ ...board, pages, updatedAt });
+      return `Added page ${pages.length}, "${name}" (id ${added.id}), to "${board.title}". Pass page "${name}" to the add_ tools to put content on it. ${boardLink(context, board_id)}`;
+    },
+  );
+
+  tool(
+    'search_library',
+    {
+      title: 'Search the teaching library',
+      description:
+        'Searches CanvaRoom’s library of ready-made, properly typeset teaching items: maths formulas and identities (algebra, trigonometry, calculus, differential equations, statistics), multiplication tables, formula tables, geometry, physics, Greek symbols, vectors and the periodic table. Returns item names to use with add_from_library. Prefer these over writing formulas or tables yourself.',
+      inputSchema: {
+        query: z
+          .string()
+          .trim()
+          .max(100)
+          .describe(
+            'Words to look for, like "quadratic formula", "unit circle", "times table 7" or "periodic table". Leave empty to list the packs.',
+          ),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ query }) => {
+      const entries = await libraryEntries(context.origin).catch(() => {
+        throw new ToolError(
+          'The library can’t be reached right now. Please try again.',
+        );
+      });
+      if (!query) {
+        const packs = new Map<string, { title: string; count: number }>();
+        for (const entry of entries) {
+          const pack = packs.get(entry.pack) ?? {
+            title: `${entry.packTitle} (${entry.subject})`,
+            count: 0,
+          };
+          pack.count++;
+          packs.set(entry.pack, pack);
+        }
+        return [
+          'Library packs (search by topic to see their items):',
+          ...[...packs.entries()].map(
+            ([id, pack]) =>
+              `- ${pack.title}: ${pack.count} items, pack "${id}"`,
+          ),
+        ].join('\n');
+      }
+      const found = searchLibrary(entries, query).slice(0, 20);
+      if (!found.length)
+        return `Nothing in the library matches "${query}". Search with other words, or leave the query empty to list the packs.`;
+      return [
+        `Library items matching "${query}" (use the name with add_from_library):`,
+        ...found.map(
+          (entry) =>
+            `- ${entry.pack}/${entry.id}: "${entry.title}" — ${entry.packTitle}, ${entry.width}×${entry.height}`,
+        ),
+      ].join('\n');
+    },
+  );
+
+  tool(
+    'add_from_library',
+    {
+      title: 'Add library items',
+      description:
+        'Adds ready-made items from the teaching library (find them with search_library) to a board. Without x/y they go below what is already there, without overlapping anything.',
+      inputSchema: {
+        board_id: boardIdSchema,
+        page: pageSchema,
+        items: z
+          .array(
+            z.object({
+              name: z
+                .string()
+                .max(120)
+                .describe(
+                  'The item, as search_library lists it: "pack/item", like "trigonometry/unit-circle".',
+                ),
+              x: coordinate.optional().describe('Left edge, in board pixels.'),
+              y: coordinate.optional().describe('Top edge, in board pixels.'),
+              width: z
+                .number()
+                .min(60)
+                .max(3000)
+                .optional()
+                .describe(
+                  'Width on the board; the height follows. Default: its own size, at most 900.',
+                ),
+              ref: refSchema,
+            }),
+          )
+          .min(1)
+          .max(20),
+      },
+    },
+    async ({ board_id, page, items }) => {
+      const { board } = await editable(context, board_id);
+      const target = findPage(board, page);
+      const entries = await libraryEntries(context.origin).catch(() => {
+        throw new ToolError(
+          'The library can’t be reached right now. Please try again.',
+        );
+      });
+      const chosen = items.map((item) => {
+        const name = item.name.trim().toLowerCase();
+        const entry =
+          entries.find((entry) => `${entry.pack}/${entry.id}` === name) ??
+          entries.find((entry) => entry.id === name);
+        if (!entry)
+          throw new ToolError(
+            `There is no library item "${item.name}". Use search_library to find the right name.`,
+          );
+        return { item, entry };
+      });
+      const existing = (await store.getObjects(board_id)).filter(
+        (object) => pageOf(object, board.pages) === target.id,
+      );
+      const place = placer(existing);
+      const made = chosen.map(({ item, entry }): BoardObject => {
+        const size = displaySize(entry, item.width);
+        return {
+          id: idFor(item.ref),
+          kind: 'image',
+          ...place(size, item),
+          ...size,
+          src: librarySrc(entry),
+          text: entry.title,
+          color: '#1b1b1b',
+          strokeWidth: 2,
+          page: target.id,
+        };
+      });
+      await apply(board_id, made.map(create));
+      return `Added ${made.map((object) => `"${object.text}" [${object.id}] at (${object.x}, ${object.y}) ${object.width}×${object.height}`).join(', ')} to "${board.title}" (page ${target.name}). ${boardLink(context, board_id)}`;
+    },
+  );
+
+  tool(
+    'add_table',
+    {
+      title: 'Add a table',
+      description:
+        'Adds a neat table: columns sized to their contents, long entries wrapped, a tinted header row and banded rows. Good for comparisons, data, timetables and summaries. Without x/y it goes below what is already there.',
+      inputSchema: {
+        board_id: boardIdSchema,
+        page: pageSchema,
+        rows: z
+          .array(z.array(z.string().max(300)).min(1).max(12))
+          .min(1)
+          .max(40)
+          .describe(
+            'The cells, row by row, as text. The first row is the header unless header is false.',
+          ),
+        header: z
+          .boolean()
+          .optional()
+          .describe('Whether the first row is a header. Default true.'),
+        title: z
+          .string()
+          .max(100)
+          .optional()
+          .describe('A caption shown above the table.'),
+        color: colorSchema.optional().describe('Header colour. Default blue.'),
+        x: coordinate.optional().describe('Left edge, in board pixels.'),
+        y: coordinate.optional().describe('Top edge, in board pixels.'),
+        ref: refSchema,
+      },
+    },
+    async ({
+      board_id,
+      page,
+      rows,
+      header = true,
+      title,
+      color,
+      x,
+      y,
+      ref,
+    }) => {
+      const { board } = await editable(context, board_id);
+      const target = findPage(board, page);
+      const table = tableSvg(rows, {
+        header,
+        title: title?.trim() || undefined,
+        color: inkColor(color, INK.blue!),
+      });
+      const existing = (await store.getObjects(board_id)).filter(
+        (object) => pageOf(object, board.pages) === target.id,
+      );
+      const size = { width: table.width, height: table.height };
+      const object: BoardObject = {
+        id: idFor(ref),
+        kind: 'image',
+        ...placer(existing)(size, { x, y }),
+        ...size,
+        src: svgSrc(table.svg),
+        // The contents, so get_board and search can read the table back.
+        text: [
+          ...(title?.trim() ? [`Table: ${title.trim()}`] : ['Table']),
+          ...rows.map((row) => row.join(' | ')),
+        ]
+          .join('\n')
+          .slice(0, 20_000),
+        color: '#1b1b1b',
+        strokeWidth: 2,
+        page: target.id,
+      };
+      await apply(board_id, [create(object)]);
+      return `Added a ${rows.length}×${Math.max(...rows.map((row) => row.length))} table [${object.id}] at (${object.x}, ${object.y}), ${object.width}×${object.height}, to "${board.title}" (page ${target.name}). To change it, delete it and add it again. ${boardLink(context, board_id)}`;
+    },
+  );
+
+  tool(
+    'add_drawing',
+    {
+      title: 'Add a drawing',
+      description:
+        'Adds a picture you draw yourself as SVG: illustrations and labelled diagrams such as the heart, a plant cell, the water cycle, an electric circuit, a map, lab apparatus or a geometry figure. It appears on the board as an image. Use add_shapes instead for flowcharts and mind maps made of boxes and arrows. Rules: one <svg> with a viewBox and nothing outside it (no scripts, event handlers, links, external images or fonts); write labels as <text> with font-family="sans-serif".',
+      inputSchema: {
+        board_id: boardIdSchema,
+        page: pageSchema,
+        svg: z
+          .string()
+          .min(20)
+          .max(300_000)
+          .describe('The complete <svg>…</svg> markup, with a viewBox.'),
+        title: z
+          .string()
+          .trim()
+          .min(1)
+          .max(120)
+          .describe(
+            'What the drawing shows, like "Labelled diagram of the human heart". Shown in get_board.',
+          ),
+        width: z
+          .number()
+          .min(60)
+          .max(3000)
+          .optional()
+          .describe(
+            'Width on the board; the height follows. Default: the viewBox width, at most 900.',
+          ),
+        x: coordinate.optional().describe('Left edge, in board pixels.'),
+        y: coordinate.optional().describe('Top edge, in board pixels.'),
+        ref: refSchema,
+      },
+    },
+    async ({ board_id, page, svg, title, width, x, y, ref }) => {
+      const { board } = await editable(context, board_id);
+      const target = findPage(board, page);
+      const problem = svgProblem(svg);
+      if (problem) throw new ToolError(problem);
+      const natural = svgSize(svg);
+      if (!natural)
+        throw new ToolError(
+          'Give the <svg> a viewBox (like viewBox="0 0 800 600") so I know its size.',
+        );
+      const existing = (await store.getObjects(board_id)).filter(
+        (object) => pageOf(object, board.pages) === target.id,
+      );
+      const size = displaySize(natural, width);
+      const object: BoardObject = {
+        id: idFor(ref),
+        kind: 'image',
+        ...placer(existing)(size, { x, y }),
+        ...size,
+        src: svgSrc(svg),
+        text: title,
+        color: '#1b1b1b',
+        strokeWidth: 2,
+        page: target.id,
+      };
+      await apply(board_id, [create(object)]);
+      return `Added the drawing "${title}" [${object.id}] at (${object.x}, ${object.y}), ${object.width}×${object.height}, to "${board.title}" (page ${target.name}). To change it, delete it and add a new version. ${boardLink(context, board_id)}`;
     },
   );
 

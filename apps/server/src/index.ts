@@ -30,6 +30,7 @@ import {
   editBlockedReason,
   openToOthers,
   premiumUnlocked,
+  MAX_PAGES,
   publicBoard,
 } from './boards.js';
 import {
@@ -1827,8 +1828,6 @@ app.post(
 );
 
 // ---- Pages ----
-
-const MAX_PAGES = 50;
 
 /** Writes operations made by the server itself and shares them with the room. */
 async function applyServerOperations(boardId: string, operations: Operation[]) {
