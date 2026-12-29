@@ -143,6 +143,74 @@ const doodleCard = (inner: string, tint = '#fff6ef', border = '#ffb59c') =>
 const button = (href: string, label: string) =>
   `<p style="margin:0 0 26px"><a href="${escapeHtml(href)}" style="display:inline-block;background:${ACCENT};color:#fff;text-decoration:none;font-weight:700;padding:13px 24px;border-radius:999px;box-shadow:0 3px 0 #c73a12">${label}</a></p>`;
 
+/**
+ * What CanvaRoom does, named specifically, for the "what you can do" part of
+ * each email. `plan` notes the features that aren't on every plan.
+ */
+type Feature = { icon: string; title: string; body: string; plan?: string };
+const AI_GUIDE = (appUrl: string) => `${appUrl}/ai-whiteboard`;
+const FEATURES = {
+  ai: {
+    icon: '🤖',
+    title: 'Claude builds on your board',
+    body: 'Connect Claude or another AI app once, then ask for a lesson page, a labelled diagram, a table or a flowchart. It appears on your board live, neatly laid out, on every plan.',
+  },
+  library: {
+    icon: '📚',
+    title: 'The teaching library',
+    body: 'Press B on a board for typeset formulas, trigonometry and calculus identities, times tables and the periodic table.',
+  },
+  pages: {
+    icon: '🗂️',
+    title: 'A page for every lesson',
+    body: 'Keep a whole course on one board, with a page per lesson or topic, like slides you can draw on.',
+  },
+  live: {
+    icon: '🎙️',
+    title: 'Teach live',
+    body: 'Share a link and students join as guests to draw with you, with voice and chat built in.',
+  },
+  follow: {
+    icon: '👀',
+    title: 'Follow-the-writer',
+    body: 'Every student’s screen goes where you write, so nobody gets lost on a big board.',
+    plan: 'Premium',
+  },
+  record: {
+    icon: '🎬',
+    title: 'Record and export',
+    body: 'Record the lesson with your voice, up to 4K, and export any page as PNG, SVG or PDF to share as notes.',
+    plan: 'Premium',
+  },
+} satisfies Record<string, Feature>;
+
+/** Features as an email table: icon, a bold name, then what it does. */
+const featureRows = (items: Feature[]) =>
+  `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 22px;font-size:14px">${items
+    .map(
+      (item) =>
+        `<tr><td style="padding:6px 12px 6px 0;vertical-align:top;font-size:18px">${item.icon}</td><td style="padding:6px 0"><strong>${escapeHtml(item.title)}</strong>${item.plan ? ` <span style="font-size:11px;font-weight:700;color:${ACCENT}">${escapeHtml(item.plan.toUpperCase())}</span>` : ''}<br><span style="color:${MUTED}">${escapeHtml(item.body)}</span></td></tr>`,
+    )
+    .join('')}</table>`;
+const featureText = (items: Feature[]) =>
+  items
+    .map(
+      (item) =>
+        `- ${item.title}${item.plan ? ` (${item.plan})` : ''}: ${item.body}`,
+    )
+    .join('\n');
+
+/** A short card on connecting an AI app, for emails that point to it. */
+const aiCard = (appUrl: string) =>
+  doodleCard(
+    `<p style="margin:0 0 4px;font-weight:800">🤖 New: Claude on your board</p>
+<p style="margin:0;font-size:14px">Ask Claude for “a lesson page on the human heart with a labelled diagram and a table of its chambers”, and watch it appear on your board. <a href="${escapeHtml(AI_GUIDE(appUrl))}" style="color:${ACCENT};font-weight:700">Connect it in two minutes →</a></p>`,
+    '#eef6ff',
+    '#9db6ff',
+  );
+const aiText = (appUrl: string) =>
+  `New: Claude on your board. Ask Claude for "a lesson page on the human heart with a labelled diagram and a table of its chambers", and watch it appear on your board. Connect it in two minutes: ${AI_GUIDE(appUrl)}`;
+
 const thoughtBlock = (seed: string) => {
   const [line, source] = thoughtFor(seed);
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:6px 0 24px"><tr><td style="border-left:4px solid ${ACCENT};padding:4px 0 4px 16px"><p style="margin:0 0 4px;font-size:16px;font-style:italic;color:${INK}">“${escapeHtml(line)}”</p><p style="margin:0;font-size:12px;color:${MUTED}">${escapeHtml(source)}</p></td></tr></table>`;
@@ -168,7 +236,7 @@ function frame(preheader: string, body: string) {
 ${body}
 </td></tr>
 <tr><td style="padding:18px 30px 26px;font-family:${FONT_STACK};border-top:1px dashed #e6e2d9;color:${MUTED};font-size:12px;line-height:1.6">
-Made with care for people who think out loud on a canvas. 🧡<br>
+CanvaRoom: the live whiteboard for teaching, with lesson pages, a formula library, voice, recording, and Claude on your board. 🧡<br>
 Questions? Reply to this email or write to <a href="mailto:${SUPPORT_EMAIL}" style="color:${ACCENT}">${SUPPORT_EMAIL}</a>.
 </td></tr>
 </table>
@@ -201,6 +269,8 @@ Your CanvaRoom password reset code is:
 
 Enter it within ${minutes} minutes to choose a new password. If this wasn't you, you can ignore this email. Your password stays exactly as it is, and your boards are safe.
 
+${aiText(config.appUrl)}
+
 ${thoughtText(code)}
 
 The CanvaRoom team`;
@@ -211,6 +281,7 @@ The CanvaRoom team`;
 <p style="margin:0 0 18px">Hi ${escapeHtml(name)}, forgot your password? It happens to the best of us. Use this code to choose a new one.</p>
 ${codeCard(code, minutes)}
 <p style="margin:0 0 20px;color:${MUTED};font-size:14px">🛡️ If this wasn’t you, ignore this email. Your password stays exactly as it is, and your boards are safe.</p>
+${aiCard(config.appUrl)}
 ${thoughtBlock(code)}
 <p style="margin:0 0 6px">See you on the canvas,<br><strong>The CanvaRoom team</strong></p>`,
   );
@@ -228,6 +299,13 @@ export async function sendPasswordResetCode(
   await send(to, subject, html, text);
 }
 
+const VERIFY_FEATURES = [
+  FEATURES.ai,
+  FEATURES.library,
+  FEATURES.pages,
+  FEATURES.live,
+];
+
 /** The sign-up verification email, as subject, HTML and text. */
 export function verificationEmail(name: string, code: string, minutes: number) {
   const subject = `✨ ${code} is your CanvaRoom verification code`;
@@ -241,10 +319,11 @@ Your verification code is:
 
 Enter it within ${minutes} minutes to confirm your email, and your blank canvas is ready.
 
-While you're getting settled:
-- Press B on a board to open the library of formulas, tables and diagrams
-- Share a board link and draw together, live, with voice
-- Your first 30 minutes of active use include every feature
+What you can do on CanvaRoom:
+${featureText(VERIFY_FEATURES)}
+
+Your first 30 minutes of active use include every Premium feature too.
+How to connect Claude: ${AI_GUIDE(config.appUrl)}
 
 ${thoughtText(code)}
 
@@ -257,12 +336,9 @@ The CanvaRoom team`;
 <p style="margin:0 0 6px;font-size:24px;font-weight:800;letter-spacing:-0.5px">Welcome aboard, ${escapeHtml(name)}!</p>
 <p style="margin:0 0 18px">We’re so glad you’re here. One tiny step left: enter this code to confirm your email, and your blank canvas is ready.</p>
 ${codeCard(code, minutes)}
-<p style="margin:0 0 10px;font-weight:700">While you get settled 👇</p>
-<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 22px;font-size:14px">
-<tr><td style="padding:4px 10px 4px 0;vertical-align:top">📚</td><td style="padding:4px 0">Press <strong>B</strong> on a board to open the library of formulas, tables and diagrams.</td></tr>
-<tr><td style="padding:4px 10px 4px 0;vertical-align:top">🤝</td><td style="padding:4px 0">Share a board link and draw together, live, with voice.</td></tr>
-<tr><td style="padding:4px 10px 4px 0;vertical-align:top">⏱️</td><td style="padding:4px 0">Your first 30 minutes of active use include every feature.</td></tr>
-</table>
+<p style="margin:0 0 10px;font-weight:700">What you can do on CanvaRoom 👇</p>
+${featureRows(VERIFY_FEATURES)}
+<p style="margin:0 0 22px;font-size:14px">⏱️ Your first 30 minutes of active use include every Premium feature too. <a href="${escapeHtml(AI_GUIDE(config.appUrl))}" style="color:${ACCENT};font-weight:700">How to connect Claude →</a></p>
 ${thoughtBlock(code)}
 <p style="margin:0 0 18px;color:${MUTED};font-size:13px">Didn’t create this account? Ignore this email and nothing happens.</p>
 <p style="margin:0 0 6px">Happy drawing,<br><strong>The CanvaRoom team</strong></p>`,
@@ -326,12 +402,15 @@ export async function sendFeedback(feedback: FeedbackMail) {
 export const SUPPORT_EMAIL = 'canvacollabroom@gmail.com';
 
 const PREMIUM_PERKS = [
-  'Unlimited boards, and unlimited people on each one',
-  'Follow-the-writer, so every screen goes where you write',
-  'Export any page to PNG, SVG or PDF',
-  'Images on the board to write over',
-  'Session recording with voice, up to 4K',
+  'Unlimited boards, and unlimited students on each one',
+  'Follow-the-writer, so every student’s screen goes where you write',
+  'Session recording with your voice, up to 4K',
+  'Export any page to PNG, SVG or PDF to share as notes',
+  'Images on the board to write and draw over',
 ];
+const PERK_ICONS = ['🏫', '👀', '🎬', '📤', '🖼️'];
+/** On every plan, and worth knowing about with Premium. */
+const EVERY_PLAN = [FEATURES.ai, FEATURES.library, FEATURES.pages];
 
 /** "18 November 2026", in UTC like the stored end date. */
 const longDate = (value: string) =>
@@ -352,9 +431,20 @@ export type PremiumWelcome = {
   paymentId: string;
   paidUntil: string;
   appUrl: string;
+  /** Set when this payment is part of an auto-renewing subscription. */
+  autoRenew?: {
+    provider: 'Razorpay' | 'PayPal';
+    /** Like "every 3 months". */
+    cycle: string;
+    /** This charge renewed Premium, rather than starting it. */
+    renewal: boolean;
+  };
 };
 
-/** The thank-you email for a Premium payment, as subject, HTML and text. */
+/**
+ * The thank-you email for a Premium payment, as subject, HTML and text. An
+ * automatic renewal gets a receipt saying so, not a second welcome.
+ */
 export function premiumWelcomeEmail(welcome: PremiumWelcome) {
   // Rupees read as ₹7,050.00, dollars as $75.00.
   const paid = new Intl.NumberFormat(
@@ -364,43 +454,65 @@ export function premiumWelcomeEmail(welcome: PremiumWelcome) {
   const until = longDate(welcome.paidUntil);
   const dashboard = `${welcome.appUrl}/dashboard`;
   const feedback = `${welcome.appUrl}/contact#feedback`;
+  const auto = welcome.autoRenew;
+  const renewed = Boolean(auto?.renewal);
   const details = [
     ['🗓️', 'Plan', `Premium, ${welcome.term}`],
     ['💳', 'Amount paid', `${paid} ${welcome.currency}`],
     ['🧾', 'Payment ID', welcome.paymentId],
     ['⭐', 'Premium until', until],
+    ...(auto
+      ? [['🔁', 'Auto-renew', `On, ${auto.cycle}, through ${auto.provider}`]]
+      : []),
   ];
-  const perkIcons = ['🏫', '👀', '📤', '🖼️', '🎬'];
-  const subject = '🎉 Welcome to the CanvaRoom family';
+  const perkIcons = PERK_ICONS;
+  const renewNote = auto
+    ? `Auto-renew is on: ${auto.provider} will charge the same plan ${auto.cycle}. We'll email you a few days before each renewal, and you can turn it off on your profile any time, keeping the time you've paid for.`
+    : "Premium doesn't renew on its own. We'll email you a few days before it ends, so you can renew if you'd like.";
+  const subject = renewed
+    ? '🔁 Your CanvaRoom Premium has renewed'
+    : '🎉 Welcome to the CanvaRoom family';
+  const heading = renewed
+    ? 'Your Premium has renewed'
+    : 'Welcome to the CanvaRoom family';
+  const intro = renewed
+    ? `Thank you for staying with us. Your automatic renewal went through, and Premium now runs until ${until}.`
+    : 'Thank you for joining Premium. It genuinely means a lot: every Premium pass keeps a small team building a better place to teach. Your payment went through and Premium is active on your account right now.';
   const text = `Hi ${welcome.name},
 
-Welcome to the CanvaRoom family! 🎉
+${renewed ? 'Your CanvaRoom Premium has renewed. 🔁' : 'Welcome to the CanvaRoom family! 🎉'}
 
-Thank you for joining Premium. It genuinely means a lot: every Premium pass keeps a small team building a calmer, kinder place to think and teach together. Your payment went through and Premium is active on your account right now.
+${intro}
 
 ${details.map(([, key, value]) => `${key}: ${value}`).join('\n')}
 
-What you've just unlocked:
+${renewed ? 'What Premium keeps going for you' : "What you've just unlocked"}:
 ${PREMIUM_PERKS.map((perk) => `- ${perk}`).join('\n')}
 
-Open your boards: ${dashboard}
+On every plan, and on your boards now:
+${featureText(EVERY_PLAN)}
 
-A little idea to start with: open a fresh board, press B for the library, and sketch tomorrow's lesson or meeting before you plan it. You'll be surprised how much clearer it gets.
+Open your boards: ${dashboard}
+How to connect Claude: ${AI_GUIDE(welcome.appUrl)}
+
+A little idea to start with: ask Claude for "a lesson page on photosynthesis with a labelled diagram and a summary table", then teach from it live and record the session.
 
 ${thoughtText(welcome.paymentId)}
 
 Any complaint, or a feature you'd love? Just reply to this email or write to ${SUPPORT_EMAIL}. A real person reads every message. You can also send feedback here: ${feedback}
 
-Premium doesn't renew on its own. We'll email you a few days before it ends, so you can renew if you'd like.
+${renewNote}
 
 With gratitude,
 The CanvaRoom team`;
   const html = frame(
-    `Premium is active until ${until}. Thank you for joining us!`,
-    `${doodles(['🎉', '🎨', '✏️', '🚀', '✨'])}
-<p style="margin:0 0 6px;font-size:26px;font-weight:800;letter-spacing:-0.6px">Welcome to the CanvaRoom family</p>
+    renewed
+      ? `Premium renewed: it now runs until ${until}. Thank you!`
+      : `Premium is active until ${until}. Thank you for joining us!`,
+    `${doodles(renewed ? ['🔁', '🎨', '✏️', '✨'] : ['🎉', '🎨', '✏️', '🚀', '✨'])}
+<p style="margin:0 0 6px;font-size:26px;font-weight:800;letter-spacing:-0.6px">${heading}</p>
 <p style="margin:0 0 16px">Hi ${escapeHtml(welcome.name)},</p>
-<p style="margin:0 0 22px">Thank you for joining Premium. It genuinely means a lot: every pass keeps a small team building a calmer, kinder place to think and teach together. Your payment went through and <strong>Premium is active right now</strong>.</p>
+<p style="margin:0 0 22px">${escapeHtml(intro)}</p>
 ${doodleCard(
   `<p style="margin:0 0 10px;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;color:${MUTED}">Your receipt</p>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px">${details
@@ -410,21 +522,23 @@ ${doodleCard(
     )
     .join('')}</table>`,
 )}
-<p style="margin:0 0 10px;font-weight:800;font-size:16px">What you’ve just unlocked</p>
+<p style="margin:0 0 10px;font-weight:800;font-size:16px">${renewed ? 'What Premium keeps going for you' : 'What you’ve just unlocked'}</p>
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 24px;font-size:14px">${PREMIUM_PERKS.map(
       (perk, index) =>
         `<tr><td style="padding:5px 12px 5px 0;vertical-align:top;font-size:18px">${perkIcons[index] ?? '✅'}</td><td style="padding:5px 0">${escapeHtml(perk)}</td></tr>`,
     ).join('')}</table>
+<p style="margin:0 0 10px;font-weight:800;font-size:16px">On every plan, and on your boards now</p>
+${featureRows(EVERY_PLAN)}
 ${button(dashboard, 'Open your boards →')}
 ${doodleCard(
   `<p style="margin:0 0 4px;font-weight:800">💡 A little idea to start with</p>
-<p style="margin:0;font-size:14px">Open a fresh board, press <strong>B</strong> for the library, and sketch tomorrow’s lesson or meeting before you plan it. You’ll be surprised how much clearer it gets.</p>`,
+<p style="margin:0;font-size:14px">Ask Claude for “a lesson page on photosynthesis with a labelled diagram and a summary table”, then teach from it live and record the session. <a href="${escapeHtml(AI_GUIDE(welcome.appUrl))}" style="color:${ACCENT};font-weight:700">How to connect Claude →</a></p>`,
   '#eef6ff',
   '#9db6ff',
 )}
 ${thoughtBlock(welcome.paymentId)}
 <p style="margin:0 0 16px">Any complaint, or a feature you’d love? Just reply to this email or write to <a href="mailto:${SUPPORT_EMAIL}" style="color:${ACCENT}">${SUPPORT_EMAIL}</a>. A real person reads every message. You can also <a href="${escapeHtml(feedback)}" style="color:${ACCENT}">send us feedback</a>.</p>
-<p style="margin:0 0 22px;color:${MUTED};font-size:13px">Premium doesn’t renew on its own. We’ll email you a few days before it ends, so you can renew if you’d like.</p>
+<p style="margin:0 0 22px;color:${MUTED};font-size:13px">${escapeHtml(renewNote)}</p>
 <p style="margin:0 0 6px">With gratitude,<br><strong>The CanvaRoom team</strong></p>`,
   );
   return { subject, html, text };
@@ -462,11 +576,15 @@ export function premiumReminderEmail(reminder: PremiumReminderMail) {
 
 A small heads-up: your CanvaRoom Premium ends on ${until}.
 
-Premium doesn't renew on its own, so nothing will be charged. If you'd like to keep unlimited boards, people, exports, images and recording, you can renew for 3, 6 or 12 months here: ${renew}
+Premium doesn't renew on its own, so nothing will be charged. Renew for 3, 6 or 12 months to keep:
+${PREMIUM_PERKS.map((perk) => `- ${perk}`).join('\n')}
 
-Renewing adds the new time after your current end date, so you don't lose a single day.
+Renew here: ${renew}
+Renewing adds the new time after your current end date, so you don't lose a single day. Leave "Renew automatically" ticked at checkout and Premium won't lapse again.
 
-Your boards stay yours either way. After Premium ends, the free plan keeps your first board for you to use on your own.
+Your boards stay yours either way. After Premium ends, the free plan keeps your first board, the teaching library, lesson pages and Claude on your board.
+
+${aiText(reminder.appUrl)}
 
 ${thoughtText(reminder.paidUntil)}
 
@@ -484,11 +602,17 @@ ${doodleCard(
 <table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px">
 <tr><td style="padding:4px 10px 4px 0;vertical-align:top">💳</td><td style="padding:4px 0">Premium doesn’t renew on its own, so <strong>nothing will be charged</strong>.</td></tr>
 <tr><td style="padding:4px 10px 4px 0;vertical-align:top">➕</td><td style="padding:4px 0">Renewing adds the new time <strong>after ${escapeHtml(until)}</strong>, so you don’t lose a single day.</td></tr>
-<tr><td style="padding:4px 10px 4px 0;vertical-align:top">🗂️</td><td style="padding:4px 0">Your boards stay yours either way. The free plan keeps your first board.</td></tr>
+<tr><td style="padding:4px 10px 4px 0;vertical-align:top">🔁</td><td style="padding:4px 0">Leave <strong>Renew automatically</strong> ticked at checkout and Premium won’t lapse again.</td></tr>
+<tr><td style="padding:4px 10px 4px 0;vertical-align:top">🗂️</td><td style="padding:4px 0">Your boards stay yours either way. The free plan keeps your first board, the teaching library, lesson pages and Claude on your board.</td></tr>
 </table>`,
 )}
-<p style="margin:0 0 14px">Keep unlimited boards, people, exports, images and recording for 3, 6 or 12 months:</p>
+<p style="margin:0 0 10px;font-weight:800">Renew for 3, 6 or 12 months to keep</p>
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 18px;font-size:14px">${PREMIUM_PERKS.map(
+      (perk, index) =>
+        `<tr><td style="padding:4px 12px 4px 0;vertical-align:top;font-size:17px">${PERK_ICONS[index] ?? '✅'}</td><td style="padding:4px 0">${escapeHtml(perk)}</td></tr>`,
+    ).join('')}</table>
 ${button(renew, 'Renew Premium →')}
+${aiCard(reminder.appUrl)}
 ${thoughtBlock(reminder.paidUntil)}
 <p style="margin:0 0 22px">Any question? Just reply to this email or write to <a href="mailto:${SUPPORT_EMAIL}" style="color:${ACCENT}">${SUPPORT_EMAIL}</a>.</p>
 <p style="margin:0 0 6px">Thank you for drawing with us,<br><strong>The CanvaRoom team</strong></p>`,
@@ -515,6 +639,11 @@ A small heads-up: your CanvaRoom Premium renews automatically around ${until}. $
 You don't need to do anything. If you'd rather not renew, turn off auto-renew on your profile before then: ${profile}
 Turning it off keeps all the Premium time you've already paid for.
 
+Your renewal keeps:
+${PREMIUM_PERKS.map((perk) => `- ${perk}`).join('\n')}
+
+${aiText(reminder.appUrl)}
+
 Any question? Just reply to this email or write to ${SUPPORT_EMAIL}.
 
 Thank you for drawing with us,
@@ -533,6 +662,12 @@ ${doodleCard(
 </table>`,
 )}
 ${button(profile, 'Manage auto-renew →')}
+<p style="margin:0 0 10px;font-weight:800">Your renewal keeps</p>
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 18px;font-size:14px">${PREMIUM_PERKS.map(
+      (perk, index) =>
+        `<tr><td style="padding:4px 12px 4px 0;vertical-align:top;font-size:17px">${PERK_ICONS[index] ?? '✅'}</td><td style="padding:4px 0">${escapeHtml(perk)}</td></tr>`,
+    ).join('')}</table>
+${aiCard(reminder.appUrl)}
 <p style="margin:0 0 22px">Any question? Just reply to this email or write to <a href="mailto:${SUPPORT_EMAIL}" style="color:${ACCENT}">${SUPPORT_EMAIL}</a>.</p>
 <p style="margin:0 0 6px">Thank you for drawing with us,<br><strong>The CanvaRoom team</strong></p>`,
   );
@@ -566,14 +701,18 @@ ${reminder.checkoutUrl}
 What Premium unlocks:
 ${PREMIUM_PERKS.map((perk) => `- ${perk}`).join('\n')}
 
-It's a one-time pass that never renews on its own, and your boards are safe either way.
+Auto-renew is your choice: leave it ticked so Premium never lapses, or untick it to pay once. Your boards are safe either way.
+
+Already yours on every plan, Premium or not:
+${featureText(EVERY_PLAN)}
+How to connect Claude: ${AI_GUIDE(config.appUrl)}
 
 If the payment screen got stuck, your card was declined, or something else went wrong, just reply to this email. A real person reads every message and we'll help you sort it out. If you've already paid, please ignore this note.
 
 ${thoughtText(reminder.checkoutUrl)}
 
 The CanvaRoom team`;
-  const perkIcons = ['🏫', '👀', '📤', '🖼️', '🎬'];
+  const perkIcons = PERK_ICONS;
   const html = frame(
     'Your Premium checkout is waiting. Need a hand with the payment?',
     `${doodles(['🎨', '✏️', '💭'])}
@@ -587,13 +726,16 @@ ${doodleCard(
   ).join('')}</table>`,
 )}
 ${button(reminder.checkoutUrl, 'Pick up where you left off →')}
+<p style="margin:0 0 10px;font-weight:800">Already yours on every plan, Premium or not</p>
+${featureRows(EVERY_PLAN)}
+<p style="margin:-10px 0 22px;font-size:14px"><a href="${escapeHtml(AI_GUIDE(config.appUrl))}" style="color:${ACCENT};font-weight:700">How to connect Claude →</a></p>
 ${doodleCard(
   `<p style="margin:0 0 4px;font-weight:800">🛟 Payment got stuck?</p>
 <p style="margin:0;font-size:14px">If the payment screen froze, your card was declined, or something else went wrong, just reply to this email. A real person reads every message and we’ll help you sort it out.</p>`,
   '#eef6ff',
   '#9db6ff',
 )}
-<p style="margin:0 0 18px;color:${MUTED};font-size:13px">Premium is a one-time pass that never renews on its own, and your boards are safe either way. Already paid? Please ignore this note.</p>
+<p style="margin:0 0 18px;color:${MUTED};font-size:13px">Auto-renew is your choice: leave it ticked so Premium never lapses, or untick it to pay once. Your boards are safe either way. Already paid? Please ignore this note.</p>
 ${thoughtBlock(reminder.checkoutUrl)}
 <p style="margin:0 0 6px">Happy drawing,<br><strong>The CanvaRoom team</strong></p>`,
   );

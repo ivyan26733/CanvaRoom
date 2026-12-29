@@ -5,7 +5,13 @@ import type {
   PremiumReminderMail,
   PremiumWelcome,
 } from './mail.js';
-import { planOfOrder, termLabel, PLAN_IDS, type PlanId } from './plans.js';
+import {
+  planOfOrder,
+  RENEWAL_CYCLE,
+  termLabel,
+  PLAN_IDS,
+  type PlanId,
+} from './plans.js';
 import type { Store } from './store.js';
 
 type Log = {
@@ -13,6 +19,36 @@ type Log = {
   warn: (context: object, message: string) => void;
   error: (context: object, message: string) => void;
 };
+
+/**
+ * For a charge of an auto-renewing subscription (its order ID is the
+ * subscription's, then the payment's): the provider, how often it charges,
+ * and whether this charge renewed Premium rather than starting it.
+ */
+async function autoRenewOf(
+  store: Store,
+  order: Payment,
+): Promise<PremiumWelcome['autoRenew']> {
+  const [subscriptionId] = order.orderId.split(':');
+  if (!subscriptionId || subscriptionId === order.orderId) return undefined;
+  const subscription = await store
+    .getSubscription(subscriptionId)
+    .catch(() => undefined);
+  if (!subscription) return undefined;
+  const plan = subscription.plan as PlanId;
+  const cycle = RENEWAL_CYCLE[plan]?.label[subscription.provider];
+  if (!cycle) return undefined;
+  return {
+    provider: subscription.provider === 'razorpay' ? 'Razorpay' : 'PayPal',
+    cycle,
+    // The first charge comes with checkout; later ones are renewals.
+    renewal: Boolean(
+      subscription.activatedAt &&
+      Date.parse(order.createdAt) - Date.parse(subscription.activatedAt) >
+        86_400_000,
+    ),
+  };
+}
 
 export type ApplyDeps = {
   store: Store;
@@ -86,6 +122,7 @@ export async function applyPayment(
           ]);
           if (!account?.email || !order) return;
           const plan = planOfOrder(order);
+          const autoRenew = await autoRenewOf(store, order);
           await send(account.email, {
             name: account.name,
             term: plan ? termLabel(plan) : '1 month',
@@ -94,6 +131,7 @@ export async function applyPayment(
             paymentId: capture.paymentId,
             paidUntil: result.paidUntil,
             appUrl: deps.appUrl,
+            ...(autoRenew ? { autoRenew } : {}),
           });
           trail(
             log,

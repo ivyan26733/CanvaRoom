@@ -10,8 +10,13 @@ const { migrate } = await import('../src/db.js');
 const { PostgresStore } = await import('../src/pg-store.js');
 const { MemoryStore } = await import('../src/store.js');
 const { applyPayment } = await import('../src/payments.js');
-const { premiumReminderEmail, premiumWelcomeEmail } =
-  await import('../src/mail.js');
+const {
+  checkoutReminderEmail,
+  passwordResetEmail,
+  premiumReminderEmail,
+  premiumWelcomeEmail,
+  verificationEmail,
+} = await import('../src/mail.js');
 const { sendRenewalReminders } = await import('../src/payments.js');
 type Store = import('../src/store.js').Store;
 type Capture = import('../src/models.js').Capture;
@@ -365,5 +370,178 @@ describe('reminder email content', () => {
       assert.ok(part.includes('https://canva-room-blush.vercel.app/#pricing'));
       assert.ok(part.includes('canvacollabroom@gmail.com'));
     }
+  });
+});
+
+describe('emails name what CanvaRoom does', () => {
+  const app = 'https://canva-room-blush.vercel.app';
+  const welcome = {
+    name: 'Asha',
+    term: '3 months',
+    amount: 235000,
+    currency: 'INR',
+    paymentId: 'pay_XYZ',
+    paidUntil: '2027-03-28T19:44:30.612Z',
+    appUrl: app,
+  };
+
+  test('every customer email points to Claude on the board', () => {
+    for (const email of [
+      verificationEmail('Asha', '123456', 15),
+      passwordResetEmail('Asha', '123456', 15),
+      premiumWelcomeEmail(welcome),
+      premiumReminderEmail({
+        name: 'Asha',
+        paidUntil: welcome.paidUntil,
+        appUrl: app,
+      }),
+      premiumReminderEmail({
+        name: 'Asha',
+        paidUntil: welcome.paidUntil,
+        appUrl: app,
+        renewal: { amount: 235000, currency: 'INR', provider: 'Razorpay' },
+      }),
+      checkoutReminderEmail({ name: 'Asha', checkoutUrl: `${app}/login` }),
+    ])
+      for (const part of [email.html, email.text]) {
+        assert.match(part, /Claude/, email.subject);
+        assert.ok(part.includes('/ai-whiteboard'), email.subject);
+      }
+  });
+
+  test('the sign-up email lists the library, pages and live teaching', () => {
+    const email = verificationEmail('Asha', '123456', 15);
+    for (const part of [email.html, email.text])
+      for (const words of [
+        'teaching library',
+        'page for every lesson',
+        'Teach live',
+      ])
+        assert.ok(part.includes(words), words);
+  });
+
+  test('a one-time payment says Premium does not renew', () => {
+    const email = premiumWelcomeEmail(welcome);
+    assert.equal(email.subject, '🎉 Welcome to the CanvaRoom family');
+    assert.match(email.text, /doesn't renew on its own/);
+  });
+
+  test('an auto-renewing first payment says what will be charged', () => {
+    const email = premiumWelcomeEmail({
+      ...welcome,
+      autoRenew: {
+        provider: 'Razorpay',
+        cycle: 'every 3 months',
+        renewal: false,
+      },
+    });
+    assert.equal(email.subject, '🎉 Welcome to the CanvaRoom family');
+    for (const part of [email.html, email.text]) {
+      assert.match(part, /On, every 3 months, through Razorpay/);
+      assert.doesNotMatch(part, /doesn.t renew on its own/);
+    }
+  });
+
+  test('a renewal charge is a receipt, not a second welcome', () => {
+    const email = premiumWelcomeEmail({
+      ...welcome,
+      autoRenew: {
+        provider: 'PayPal',
+        cycle: 'every 12 months',
+        renewal: true,
+      },
+    });
+    assert.equal(email.subject, '🔁 Your CanvaRoom Premium has renewed');
+    for (const part of [email.html, email.text]) {
+      assert.doesNotMatch(part, /Welcome to the CanvaRoom family/);
+      assert.match(part, /pay_XYZ/);
+    }
+  });
+
+  test('the checkout reminder no longer promises a one-time pass', () => {
+    const email = checkoutReminderEmail({
+      name: 'Asha',
+      checkoutUrl: `${app}/login`,
+    });
+    for (const part of [email.html, email.text]) {
+      assert.doesNotMatch(part, /never renews/);
+      assert.match(part, /Auto-renew is your choice/);
+    }
+  });
+});
+
+describe('welcome email for subscription charges', () => {
+  test('first and later charges of a subscription are told apart', async () => {
+    const store = new MemoryStore();
+    const sent: PremiumWelcome[] = [];
+    const userId = unique('user');
+    await store.createAccount({
+      id: userId,
+      email: `${userId}@test.invalid`,
+      name: 'Sub',
+      color: '#336699',
+      passwordHash: 'x',
+      createdAt: new Date().toISOString(),
+    } as never);
+    const subscriptionId = unique('sub_');
+    const activatedAt = new Date(Date.now() - 100 * 86_400_000).toISOString();
+    await store.createSubscription({
+      id: subscriptionId,
+      provider: 'razorpay',
+      userId,
+      plan: 'quarterly',
+      months: 3,
+      days: 0,
+      amount: 235000,
+      currency: 'INR',
+      status: 'active',
+      createdAt: activatedAt,
+      activatedAt,
+    });
+    const charge = async (paymentId: string, createdAt: string) => {
+      const orderId = `${subscriptionId}:${paymentId}`;
+      await store.createPayment({
+        orderId,
+        provider: 'razorpay',
+        userId,
+        amount: 235000,
+        currency: 'INR',
+        status: 'created',
+        plan: 'quarterly',
+        months: 3,
+        days: 0,
+        createdAt,
+      });
+      await applyPayment(
+        {
+          orderId,
+          paymentId,
+          source: 'webhook',
+          amount: 235000,
+          currency: 'INR',
+        },
+        {
+          store,
+          passDays: 30,
+          appUrl: 'https://canva-room-blush.vercel.app',
+          welcome: async (_to, mail) => {
+            sent.push(mail);
+          },
+          background: (work: Promise<unknown>) => void work,
+          log: { info() {}, warn() {}, error() {} },
+        } as never,
+      );
+    };
+    await charge(unique('pay_'), activatedAt);
+    await charge(unique('pay_'), new Date().toISOString());
+    for (let i = 0; i < 50 && sent.length < 2; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(
+      sent.map((mail) => mail.autoRenew),
+      [
+        { provider: 'Razorpay', cycle: 'every 3 months', renewal: false },
+        { provider: 'Razorpay', cycle: 'every 3 months', renewal: true },
+      ],
+    );
   });
 });
