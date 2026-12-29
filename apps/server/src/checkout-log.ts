@@ -44,7 +44,6 @@ export type CheckoutStep =
   | 'payment.mismatch'
   | 'payment.unknown_order'
   | 'refund.applied'
-  | 'refund.partial'
   | 'refund.ignored'
   | 'email.welcome_sent'
   | 'email.welcome_failed'

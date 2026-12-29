@@ -542,7 +542,7 @@ function storeSuite(name: string, make: () => Store | undefined) {
       );
     });
 
-    test('a full refund takes the time back once; a partial one leaves it', async (t) => {
+    test('a refund, even a partial one, ends Premium once', async (t) => {
       const store = make();
       if (!store) return t.skip('no TEST_DATABASE_URL');
       const { deps } = harness(store);
@@ -560,28 +560,20 @@ function storeSuite(name: string, make: () => Store | undefined) {
       );
       assert.ok(paid > Date.now() + 85 * DAY);
 
-      const partial = await store.refundPayment(
-        { paymentId: first.paymentId, amount: 500, currency: 'USD' },
-        30,
-      );
-      assert.equal(partial.outcome, 'partial');
-      assert.equal(
-        Date.parse((await store.getAccount(first.userId))!.paidUntil!),
-        paid,
-      );
-
       const refunds = await Promise.all(
         [1, 2].map(() =>
-          store.refundPayment(
-            { paymentId: first.paymentId, amount: 2500, currency: 'USD' },
-            30,
-          ),
+          store.refundPayment({
+            paymentId: first.paymentId,
+            amount: 500,
+            currency: 'USD',
+          }),
         ),
       );
       assert.deepEqual(refunds.map((r) => r.outcome).sort(), [
         'refunded',
         'repeat',
       ]);
+      assert.ok(refunds.some((r) => r.outcome === 'refunded' && r.partial));
       // Never earlier than now: Premium simply ends.
       const after = Date.parse(
         (await store.getAccount(first.userId))!.paidUntil!,
@@ -589,16 +581,17 @@ function storeSuite(name: string, make: () => Store | undefined) {
       assert.ok(after <= Date.now() + 1000 && after > Date.now() - 60_000);
       assert.equal(
         (
-          await store.refundPayment(
-            { paymentId: 'UNKNOWN1234567890', amount: 2500, currency: 'USD' },
-            30,
-          )
+          await store.refundPayment({
+            paymentId: 'UNKNOWN1234567890',
+            amount: 2500,
+            currency: 'USD',
+          })
         ).outcome,
         'unknown',
       );
     });
 
-    test('refunding one of two passes keeps the other', async (t) => {
+    test('refunding one of two passes ends Premium all the same', async (t) => {
       const store = make();
       if (!store) return t.skip('no TEST_DATABASE_URL');
       const { deps } = harness(store);
@@ -631,16 +624,14 @@ function storeSuite(name: string, make: () => Store | undefined) {
         { orderId: secondId, paymentId: secondPayment, source: 'webhook' },
         deps,
       );
-      const result = await store.refundPayment(
-        { paymentId: first.paymentId, amount: 2500, currency: 'USD' },
-        30,
-      );
+      const result = await store.refundPayment({
+        paymentId: first.paymentId,
+        amount: 2500,
+        currency: 'USD',
+      });
       assert.equal(result.outcome, 'refunded');
-      // 13 months remain from the yearly plan.
       const until = Date.parse((await store.getAccount(userId))!.paidUntil!);
-      assert.ok(
-        until > Date.now() + 390 * DAY && until < Date.now() + 400 * DAY,
-      );
+      assert.ok(until <= Date.now() + 1000);
     });
   });
 }
@@ -685,10 +676,11 @@ test('postgres takes PayPal orders before it is migrated for them', async (t) =>
     // Refunds wait for the migration rather than failing.
     assert.equal(
       (
-        await postgres.refundPayment(
-          { paymentId, amount: 4500, currency: 'USD' },
-          30,
-        )
+        await postgres.refundPayment({
+          paymentId,
+          amount: 4500,
+          currency: 'USD',
+        })
       ).outcome,
       'unmigrated',
     );

@@ -262,7 +262,7 @@ export type Payment = {
   paymentId?: string;
   createdAt: string;
   paidAt?: string;
-  /** When a full refund took the order's Premium time back. */
+  /** When a refund of this order ended the owner's Premium. */
   refundedAt?: string;
   /** The latest checkout step for this order, like `client.dismissed`. */
   lastEvent?: string;
@@ -382,12 +382,15 @@ export type CaptureResult =
   | { outcome: 'unknown' };
 
 export type RefundResult =
-  /** A full refund: the order's Premium time was taken back. */
-  | { outcome: 'refunded'; userId: string; paidUntil?: string }
-  /** This refund was handled before. */
+  /** Premium ended; `partial` when less than the whole order went back. */
+  | {
+      outcome: 'refunded';
+      userId: string;
+      partial: boolean;
+      paidUntil?: string;
+    }
+  /** This payment's refund was handled before. */
   | { outcome: 'repeat'; userId: string }
-  /** Less than the whole order was refunded; Premium is left alone. */
-  | { outcome: 'partial'; userId: string }
   /** No paid order of ours has this payment. */
   | { outcome: 'unknown' }
   /** The database can't record refunds until it is migrated. */

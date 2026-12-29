@@ -511,10 +511,10 @@ function storeSuite(name: string, make: () => Store | undefined) {
       assert.equal((await store.getAccount(userId))!.paidUntil, before);
     });
 
-    test('a refunded charge takes its time back', async (t) => {
+    test('a refunded charge ends Premium and auto-renew', async (t) => {
       const store = make();
       if (!store) return t.skip('no TEST_DATABASE_URL');
-      const { userId, plan, subscription } = await subscribed(store, 'paypal');
+      const { userId, plan, subscription } = await subscribed(store);
       const paymentId = unique('SALE').padEnd(17, 'X');
       await autorenew.applySubscriptionCharge(
         store,
@@ -528,14 +528,28 @@ function storeSuite(name: string, make: () => Store | undefined) {
         apply(store),
       );
       if (store instanceof MemoryStore || store instanceof PostgresStore) {
-        const refund = await store.refundPayment(
-          { paymentId, amount: plan.amount, currency: plan.currency },
-          30,
-        );
+        const refund = await store.refundPayment({
+          paymentId,
+          amount: plan.amount,
+          currency: plan.currency,
+        });
         assert.equal(refund.outcome, 'refunded');
         const until = (await store.getAccount(userId))!.paidUntil;
         assert.ok(!until || Date.parse(until) <= Date.now() + 1000);
       }
+      const calls = stub({ id: subscription.id, status: 'cancelled' });
+      const results = await autorenew.cancelRenewals(store, userId);
+      assert.deepEqual(
+        results.map((item) => [item.subscription.id, item.error]),
+        [[subscription.id, undefined]],
+      );
+      assert.equal(calls.length, 1);
+      assert.equal(
+        (await store.getSubscription(subscription.id))?.status,
+        'cancelled',
+      );
+      // Nothing is left to cancel the second time.
+      assert.deepEqual(await autorenew.cancelRenewals(store, userId), []);
     });
 
     test('renewal reminders tell auto-renew accounts what will be charged', async (t) => {

@@ -15,7 +15,6 @@ import { PostgresStore } from './pg-store.js';
 import {
   extendBy,
   planOfOrder,
-  shortenBy,
   termOfOrder,
   type PremiumPlan,
 } from './plans.js';
@@ -172,13 +171,14 @@ export interface Store {
    */
   recordPayment(capture: Capture, legacyDays: number): Promise<CaptureResult>;
   /**
-   * Takes back the Premium time a fully refunded payment bought (never past
-   * now), once. A partial refund is reported and changes nothing.
+   * Ends the owner's Premium now when one of their payments is refunded,
+   * fully or in part, once per payment. Premium already over is left alone.
    */
-  refundPayment(
-    refund: { paymentId: string; amount: number; currency: string },
-    legacyDays: number,
-  ): Promise<RefundResult>;
+  refundPayment(refund: {
+    paymentId: string;
+    amount: number;
+    currency: string;
+  }): Promise<RefundResult>;
   /**
    * Marks, and returns, up to `limit` accounts whose Premium ends within
    * `withinDays` and that haven't been reminded about that end date. Paying
@@ -1362,10 +1362,11 @@ export class MemoryStore implements Store {
     return result;
   }
 
-  async refundPayment(
-    refund: { paymentId: string; amount: number; currency: string },
-    legacyDays: number,
-  ): Promise<RefundResult> {
+  async refundPayment(refund: {
+    paymentId: string;
+    amount: number;
+    currency: string;
+  }): Promise<RefundResult> {
     // Nothing awaits between reading and writing, so this is atomic.
     const payment = [...this.payments.values()].find(
       (item) => item.paymentId === refund.paymentId && item.status === 'paid',
@@ -1374,18 +1375,22 @@ export class MemoryStore implements Store {
     if (!payment || !account) return { outcome: 'unknown' };
     const { userId } = payment;
     if (payment.refundedAt) return { outcome: 'repeat', userId };
-    if (refund.currency !== payment.currency || refund.amount < payment.amount)
-      return { outcome: 'partial', userId };
-    const paidUntil = account.paidUntil
-      ? shortenBy(account.paidUntil, termOfOrder(payment, legacyDays))
-      : undefined;
+    const now = new Date().toISOString();
+    const paidUntil =
+      account.paidUntil && account.paidUntil > now ? now : account.paidUntil;
     this.payments.set(payment.orderId, {
       ...payment,
       refundedAt: new Date().toISOString(),
     });
     if (paidUntil) this.accounts.set(userId, { ...account, paidUntil });
     this.scheduleSave();
-    return { outcome: 'refunded', userId, ...(paidUntil ? { paidUntil } : {}) };
+    return {
+      outcome: 'refunded',
+      userId,
+      partial:
+        refund.currency !== payment.currency || refund.amount < payment.amount,
+      ...(paidUntil ? { paidUntil } : {}),
+    };
   }
 
   async claimPremiumReminders(withinDays: number, limit: number) {

@@ -1048,7 +1048,6 @@ button.admin-kpi:hover {
 }
 
 .admin-people,
-.admin-activity,
 .admin-mix {
   display: grid;
   gap: 2px;
@@ -1111,20 +1110,6 @@ button.admin-kpi:hover {
   border: 2px solid var(--surface);
   border-radius: 50%;
   background: var(--green);
-}
-.admin-activity li {
-  display: grid;
-  gap: 2px;
-  padding: 9px 0 9px 14px;
-  border-left: 2px solid var(--line);
-  font-size: 12.5px;
-}
-.admin-activity li:first-child {
-  border-left-color: var(--accent);
-}
-.admin-activity small {
-  color: var(--ink-3);
-  font-size: 11px;
 }
 .admin-mix li {
   display: grid;

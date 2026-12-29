@@ -52,6 +52,7 @@ import {
 } from './billing.js';
 import {
   applySubscriptionCharge,
+  cancelRenewals,
   cancelSubscription,
   noteSubscriptionStatus,
   renewingSubscription,
@@ -570,11 +571,8 @@ const audit = (
 app.get('/api/admin/overview', async (request, reply) => {
   const username = await requireAdmin(request, reply);
   if (!username || !adminStore) return;
-  const [overview, activity] = await Promise.all([
-    adminStore.adminOverview(ONLINE_SECONDS),
-    adminStore.listAdminActions(12),
-  ]);
-  return { ...overview, activity, onlineSeconds: ONLINE_SECONDS };
+  const overview = await adminStore.adminOverview(ONLINE_SECONDS);
+  return { ...overview, onlineSeconds: ONLINE_SECONDS };
 });
 
 app.post('/api/admin/users', async (request, reply) => {
@@ -2038,36 +2036,58 @@ async function applyCapture(
   return result;
 }
 
+/** Stops a refunded account's auto-renew, so it can't charge again. */
+async function stopAutoRenew(userId: string, log: FastifyRequest['log']) {
+  const results = await cancelRenewals(store, userId).catch(() => []);
+  for (const { subscription, error } of results) {
+    const context = {
+      subscriptionId: subscription.id,
+      userId,
+      provider: subscription.provider,
+    };
+    if (!error)
+      trail(
+        log,
+        'subscription.cancelled',
+        context,
+        'Auto-renew cancelled by a refund',
+      );
+    else
+      // Premium has ended either way; cancel it in the provider's dashboard.
+      trail(
+        log,
+        'subscription.cancel_failed',
+        { ...context, error: error.message },
+        'Could not cancel auto-renew after a refund',
+        'error',
+      );
+  }
+}
+
 /**
- * Takes back the Premium time a fully refunded payment bought, and updates
- * the owner's open boards when that ends Premium.
+ * Ends the owner's Premium when any of their payments is refunded, stops
+ * their auto-renew so it can't charge (and bring Premium back) again, and
+ * updates their open boards.
  */
 async function applyRefund(
   refund: { paymentId: string; amount: number; currency: string },
   log: FastifyRequest['log'],
 ) {
-  const result = await store.refundPayment(refund, config.passDays);
+  const result = await store.refundPayment(refund);
   const context = { ...refund, outcome: result.outcome };
   if (result.outcome === 'refunded') {
     trail(
       log,
       'refund.applied',
-      { ...context, userId: result.userId },
-      'Refund took Premium time back',
+      { ...context, userId: result.userId, partial: result.partial },
+      'Refund ended Premium',
     );
+    await stopAutoRenew(result.userId, log);
     for (const boardId of await store.boardIdsFor(result.userId)) {
       const board = await store.getMeta(boardId);
       if (board?.ownerId === result.userId) broadcastBoard(board);
     }
-  } else if (result.outcome === 'partial')
-    trail(
-      log,
-      'refund.partial',
-      context,
-      'Partial refund: Premium left as it was',
-      'warn',
-    );
-  else if (result.outcome === 'unmigrated')
+  } else if (result.outcome === 'unmigrated')
     trail(
       log,
       'refund.ignored',

@@ -202,6 +202,26 @@ export async function cancelSubscription(
   });
 }
 
+/**
+ * Cancels every subscription of an account that could still charge, as after
+ * a refund. One the provider won't cancel is reported and the rest go on.
+ */
+export async function cancelRenewals(store: Store, userId: string) {
+  const all = await store.listSubscriptions(userId);
+  const results: { subscription: Subscription; error?: Error }[] = [];
+  for (const subscription of all) {
+    if (subscription.status !== 'active' && subscription.status !== 'halted')
+      continue;
+    try {
+      await cancelSubscription(store, subscription);
+      results.push({ subscription });
+    } catch (error) {
+      results.push({ subscription, error: error as Error });
+    }
+  }
+  return results;
+}
+
 /** The subscription that will charge again, if the account has one. */
 export async function renewingSubscription(store: Store, userId: string) {
   const all = await store.listSubscriptions(userId);

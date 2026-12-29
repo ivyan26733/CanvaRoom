@@ -1092,10 +1092,11 @@ export class PostgresStore implements Store {
     });
   }
 
-  async refundPayment(
-    refund: { paymentId: string; amount: number; currency: string },
-    legacyDays: number,
-  ): Promise<RefundResult> {
+  async refundPayment(refund: {
+    paymentId: string;
+    amount: number;
+    currency: string;
+  }): Promise<RefundResult> {
     // Locks the order, then the account, like recordPayment, so a refund and
     // a payment for one account can't deadlock.
     return this.transaction(async (client): Promise<RefundResult> => {
@@ -1111,18 +1112,11 @@ export class PostgresStore implements Store {
       if (!('refunded_at' in order)) return { outcome: 'unmigrated' };
       const userId = order.user_id;
       if (order.refunded_at) return { outcome: 'repeat', userId };
-      if (refund.currency !== order.currency || refund.amount < order.amount)
-        return { outcome: 'partial', userId };
-      const term = termOfOrder(toPayment(order), legacyDays);
       const account = await client.query<{ paid_until: Date | null }>(
-        `UPDATE accounts
-            SET paid_until = greatest(now(),
-                  -- The reverse of adding months then days: days come off first.
-                  paid_until - make_interval(days => $3)
-                    - make_interval(months => $2))
+        `UPDATE accounts SET paid_until = least(paid_until, now())
           WHERE id = $1 AND paid_until IS NOT NULL
           RETURNING paid_until`,
-        [userId, term.months, term.days],
+        [userId],
       );
       await client.query(
         `UPDATE payments SET refunded_at = now() WHERE order_id = $1`,
@@ -1132,6 +1126,8 @@ export class PostgresStore implements Store {
       return {
         outcome: 'refunded',
         userId,
+        partial:
+          refund.currency !== order.currency || refund.amount < order.amount,
         ...(paidUntil ? { paidUntil: iso(paidUntil) } : {}),
       };
     });

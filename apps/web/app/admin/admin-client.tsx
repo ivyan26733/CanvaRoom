@@ -69,14 +69,6 @@ type AdminBankTransfer = {
   senderReference?: string;
   submittedAt?: string;
 };
-type AdminAction = {
-  id: string;
-  adminUsername: string;
-  action: string;
-  userId: string | null;
-  detail: Record<string, unknown>;
-  createdAt: string;
-};
 type Revenue = {
   currency: string;
   total: number;
@@ -99,7 +91,6 @@ type Overview = {
   revenue: Revenue[];
   daily: { day: string; currency: string; amount: number }[];
   plans: { plan: string; count: number }[];
-  activity: AdminAction[];
   onlineSeconds: number;
 };
 type Currency = 'USD' | 'INR';
@@ -231,24 +222,6 @@ const initials = (name: string) =>
     .slice(0, 2)
     .map((part) => part[0]!.toUpperCase())
     .join('') || '?';
-const ACTION_LABELS: Record<string, string> = {
-  create_user: 'added an account',
-  delete_user: 'removed an account',
-  verify_email: 'verified an email',
-  unverify_email: 'marked an email unverified',
-  revoke_premium: 'revoked Premium',
-  set_prices: 'changed prices',
-  reset_prices: 'reset prices to default',
-};
-function actionSummary(action: AdminAction) {
-  const detail = action.detail;
-  const label = ACTION_LABELS[action.action] ?? action.action;
-  if (action.action === 'set_prices' || action.action === 'reset_prices')
-    return `${label} (${String(detail.currency ?? '')})`;
-  const who = (detail.email as string) ?? action.userId ?? '';
-  return who ? `${label}: ${who}` : label;
-}
-
 /** Savings shown for a set of whole-unit prices, the way the server works them out. */
 function previewPlans(prices: PriceSet) {
   const base = prices[0] / 3;
@@ -1147,28 +1120,6 @@ function OverviewSection({
             <h2>Plans sold</h2>
           </div>
           <PlanMix plans={overview?.plans ?? []} />
-        </section>
-
-        <section className="admin-card">
-          <div className="admin-card-head">
-            <h2>Recent admin activity</h2>
-          </div>
-          {overview?.activity.length ? (
-            <ol className="admin-activity">
-              {overview.activity.map((action) => (
-                <li key={action.id}>
-                  <span>{actionSummary(action)}</span>
-                  <small>
-                    {action.adminUsername} · {ago(action.createdAt, now)}
-                  </small>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p className="admin-muted">
-              Changes you make here are recorded and listed in this card.
-            </p>
-          )}
         </section>
       </div>
     </>

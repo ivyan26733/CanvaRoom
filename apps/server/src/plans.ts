@@ -224,23 +224,6 @@ export function extendBy(
 }
 
 /**
- * Takes a term back off an end date, for a refund: calendar months the way
- * Postgres counts them, then days, and never earlier than now.
- */
-export function shortenBy(until: string, term: Term, now = Date.now()) {
-  const end = new Date(Date.parse(until) - term.days * 86_400_000);
-  const day = end.getUTCDate();
-  const shifted = new Date(end);
-  shifted.setUTCDate(1);
-  shifted.setUTCMonth(shifted.getUTCMonth() - term.months);
-  const lastDay = new Date(
-    Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, 0),
-  ).getUTCDate();
-  shifted.setUTCDate(Math.min(day, lastDay));
-  return new Date(Math.max(shifted.getTime(), now)).toISOString();
-}
-
-/**
  * How often an auto-renewing plan charges. Every charge buys the plan's full
  * term, bonus included, so the schedule never runs ahead of the time paid
  * for. Razorpay matches each term (28 weeks is the shortest 6 months and 15
